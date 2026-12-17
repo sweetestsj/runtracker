@@ -299,7 +299,9 @@ class HistoryViewModelTest {
             shoeRepository.deleteShoeById(shoeA)
             awaitOnMain {
                 vm.uiState.value.filterCriteria.shoeId == null &&
-                    vm.uiState.value.runs.map { it.id } == listOf(run2, run1)
+                    vm.uiState.value.runs.map { it.id } == listOf(run2, run1) &&
+                    vm.uiState.value.runs.firstOrNull { it.id == run1 }?.shoeName == null &&
+                    vm.uiState.value.availableShoes.none { it.id == shoeA }
             }
             assertEquals(null, vm.uiState.value.runs.first { it.id == run1 }.shoeName)
         } finally {
