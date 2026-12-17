@@ -30,12 +30,15 @@ import com.robinworld.runtracker.domain.metrics.TrackPointSample
 import com.robinworld.runtracker.domain.metrics.UnitFormatter
 import com.robinworld.runtracker.domain.tracking.RunFormatters
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -84,6 +87,7 @@ data class RunDetailUiState(
     val loadState: RunDetailLoadState = RunDetailLoadState.Loading,
     val isSavingMetadata: Boolean = false,
     val isDeleting: Boolean = false,
+    val errorMessage: String? = null,
 )
 
 private data class DetailDbBundle(
@@ -96,6 +100,12 @@ private data class DetailDbBundle(
     val settingsState: UserSettingsLoadState,
 )
 
+private data class MutationUiFlags(
+    val isSaving: Boolean,
+    val deletingGen: Long?,
+    val errorMessage: String?,
+)
+
 @HiltViewModel
 class RunDetailViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
@@ -105,15 +115,18 @@ class RunDetailViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val mutationMutex = Mutex()
-    private var loadGen: Long = 0L
+    private val loadGen = AtomicLong(0L)
     private var loadJob: Job? = null
+
+    @Volatile
     private var currentRunId: Long? = parseRunId(savedStateHandle)
 
     private val selectedPrIdState = MutableStateFlow<Long?>(null)
     private val scrubFractionState = MutableStateFlow<Float?>(null)
-    private val isDeletingState = MutableStateFlow(false)
+    private val deletingGenState = MutableStateFlow<Long?>(null)
     private val isDeletedState = MutableStateFlow(false)
     private val isSavingState = MutableStateFlow(false)
+    private val errorMessageState = MutableStateFlow<String?>(null)
 
     private val _uiState = MutableStateFlow(RunDetailUiState())
     val uiState: StateFlow<RunDetailUiState> = _uiState.asStateFlow()
@@ -128,13 +141,15 @@ class RunDetailViewModel @Inject constructor(
     }
 
     fun loadRun(runId: Long) {
-        val gen = ++loadGen
+        val gen = loadGen.incrementAndGet()
         loadJob?.cancel()
         currentRunId = runId.takeIf { it > 0L }
         selectedPrIdState.value = null
         scrubFractionState.value = null
-        isDeletingState.value = false
+        deletingGenState.value = null
         isDeletedState.value = false
+        isSavingState.value = false
+        errorMessageState.value = null
 
         if (runId <= 0L) {
             _uiState.value = RunDetailUiState(loadState = RunDetailLoadState.NotFound)
@@ -175,27 +190,48 @@ class RunDetailViewModel @Inject constructor(
             )
         }
 
+        val mutationFlow = combine(
+            isSavingState,
+            deletingGenState,
+            errorMessageState,
+        ) { isSaving, deletingGen, errorMessage ->
+            MutationUiFlags(
+                isSaving = isSaving,
+                deletingGen = deletingGen,
+                errorMessage = errorMessage,
+            )
+        }
+
         loadJob = viewModelScope.launch {
             combine(
                 bundleFlow,
                 selectedPrIdState,
                 scrubFractionState,
-                isSavingState,
-                isDeletingState,
-            ) { bundle, selectedPrId, scrubFraction, isSaving, isDeleting ->
-                FiveTuple(bundle, selectedPrId, scrubFraction, isSaving, isDeleting)
-            }.collect { (bundle, selectedPrId, scrubFraction, isSaving, isDeleting) ->
-                if (gen != loadGen) return@collect
+                mutationFlow,
+            ) { bundle, selectedPrId, scrubFraction, mutationFlags ->
+                FourTuple(bundle, selectedPrId, scrubFraction, mutationFlags)
+            }.collect { (bundle, selectedPrId, scrubFraction, mutationFlags) ->
+                if (gen != loadGen.get() || currentRunId != runId) return@collect
                 if (isDeletedState.value) {
                     _uiState.value = RunDetailUiState(
                         loadState = RunDetailLoadState.Deleted,
                         isSavingMetadata = false,
                         isDeleting = false,
+                        errorMessage = null,
                     )
                     return@collect
                 }
-                if (isDeleting) {
-                    _uiState.value = _uiState.value.copy(isDeleting = true)
+
+                val isDeletingThisGen = mutationFlags.deletingGen == gen
+                if (isDeletingThisGen && bundle.run == null) {
+                    // Suppress transient "Run not found" flicker while deleteRunById transaction completes.
+                    _uiState.update { current ->
+                        current.copy(
+                            isSavingMetadata = mutationFlags.isSaving,
+                            isDeleting = true,
+                            errorMessage = mutationFlags.errorMessage,
+                        )
+                    }
                     return@collect
                 }
 
@@ -206,8 +242,9 @@ class RunDetailViewModel @Inject constructor(
                 )
                 _uiState.value = RunDetailUiState(
                     loadState = nextLoadState,
-                    isSavingMetadata = isSaving,
-                    isDeleting = false,
+                    isSavingMetadata = mutationFlags.isSaving,
+                    isDeleting = isDeletingThisGen,
+                    errorMessage = mutationFlags.errorMessage,
                 )
             }
         }
@@ -224,19 +261,30 @@ class RunDetailViewModel @Inject constructor(
             ?.coerceIn(0f, 1f)
     }
 
+    fun clearError() {
+        errorMessageState.value = null
+    }
+
     fun updateMetadata(
         title: String,
         notes: String,
         runType: RunType,
         shoeId: Long?,
     ) {
-        val runId = currentRunId ?: return
+        val targetRunId = currentRunId ?: return
+        val targetGen = loadGen.get()
         viewModelScope.launch {
             mutationMutex.withLock {
-                if (isDeletedState.value) return@withLock
+                if (loadGen.get() != targetGen || currentRunId != targetRunId || isDeletedState.value) {
+                    return@withLock
+                }
                 isSavingState.value = true
+                errorMessageState.value = null
                 try {
-                    val latestRun = runRepository.getRunById(runId) ?: return@withLock
+                    val latestRun = runRepository.getRunById(targetRunId) ?: return@withLock
+                    if (loadGen.get() != targetGen || currentRunId != targetRunId || isDeletedState.value) {
+                        return@withLock
+                    }
                     val resolvedShoeId = if (shoeId != null) {
                         shoeRepository.getShoeById(shoeId)?.id
                     } else {
@@ -254,31 +302,55 @@ class RunDetailViewModel @Inject constructor(
                             shoeId = resolvedShoeId,
                         ),
                     )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    if (loadGen.get() == targetGen && currentRunId == targetRunId) {
+                        errorMessageState.value = t.message ?: "Failed to update run metadata"
+                    }
                 } finally {
-                    isSavingState.value = false
+                    if (loadGen.get() == targetGen) {
+                        isSavingState.value = false
+                    }
                 }
             }
         }
     }
 
     fun deleteRun() {
-        val runId = currentRunId ?: return
+        val targetRunId = currentRunId ?: return
+        val targetGen = loadGen.get()
         viewModelScope.launch {
             mutationMutex.withLock {
-                if (isDeletedState.value) return@withLock
-                isDeletingState.value = true
-                ++loadGen
-                loadJob?.cancel()
+                if (loadGen.get() != targetGen || currentRunId != targetRunId || isDeletedState.value) {
+                    return@withLock
+                }
+                deletingGenState.value = targetGen
+                errorMessageState.value = null
                 try {
-                    runRepository.deleteRunById(runId)
+                    runRepository.deleteRunById(targetRunId)
+                    if (loadGen.get() != targetGen || currentRunId != targetRunId) {
+                        return@withLock
+                    }
+                    loadGen.incrementAndGet()
+                    loadJob?.cancel()
                     isDeletedState.value = true
                     _uiState.value = RunDetailUiState(
                         loadState = RunDetailLoadState.Deleted,
                         isSavingMetadata = false,
                         isDeleting = false,
+                        errorMessage = null,
                     )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    if (loadGen.get() == targetGen && currentRunId == targetRunId) {
+                        errorMessageState.value = t.message ?: "Failed to delete run"
+                    }
                 } finally {
-                    isDeletingState.value = false
+                    if (deletingGenState.value == targetGen) {
+                        deletingGenState.value = null
+                    }
                 }
             }
         }
@@ -433,11 +505,10 @@ class RunDetailViewModel @Inject constructor(
         val prs: List<PersonalRecordEntity>,
     )
 
-    private data class FiveTuple<A, B, C, D, E>(
+    private data class FourTuple<A, B, C, D>(
         val first: A,
         val second: B,
         val third: C,
         val fourth: D,
-        val fifth: E,
     )
 }

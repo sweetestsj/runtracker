@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
 data class HistoryPrBadgeUiModel(
     val distanceKey: String,
@@ -69,6 +70,21 @@ class HistoryViewModel @Inject constructor(
 
     private val filterCriteriaState = MutableStateFlow(RunFilterCriteria())
 
+    init {
+        viewModelScope.launch {
+            shoeRepository.observeAllShoes().collect { shoes ->
+                val validShoeIds = shoes.mapTo(HashSet(shoes.size)) { it.id }
+                filterCriteriaState.update { current ->
+                    if (current.shoeId != null && current.shoeId !in validShoeIds) {
+                        current.copy(shoeId = null)
+                    } else {
+                        current
+                    }
+                }
+            }
+        }
+    }
+
     val uiState: StateFlow<HistoryUiState> = combine(
         runRepository.observeRunsByStatus(RunStatus.COMPLETED),
         runRepository.observeCurrentBestPrs(),
@@ -77,6 +93,11 @@ class HistoryViewModel @Inject constructor(
         filterCriteriaState,
     ) { completedRuns, currentBestPrs, shoes, settingsState, criteria ->
         val shoesById = shoes.associateBy { it.id }
+        val effectiveCriteria = if (criteria.shoeId != null && criteria.shoeId !in shoesById) {
+            criteria.copy(shoeId = null)
+        } else {
+            criteria
+        }
         val prsByRunId = currentBestPrs
             .filter { it.isCurrentBest }
             .groupBy { it.runId }
@@ -91,7 +112,7 @@ class HistoryViewModel @Inject constructor(
 
         val filtered = RunFilterEngine.filterAndSortBy(
             runs = cardModels,
-            criteria = criteria,
+            criteria = effectiveCriteria,
             idSelector = { it.id },
             titleSelector = { it.title },
             notesSelector = { it.notes },
@@ -103,7 +124,7 @@ class HistoryViewModel @Inject constructor(
 
         HistoryUiState(
             settingsState = settingsState,
-            filterCriteria = criteria,
+            filterCriteria = effectiveCriteria,
             totalCompletedRunsCount = completedRuns.size,
             availableShoes = shoes,
             runs = filtered,

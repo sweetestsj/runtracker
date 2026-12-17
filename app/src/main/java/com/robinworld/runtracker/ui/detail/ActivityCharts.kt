@@ -176,7 +176,7 @@ private fun ScrubbableMetricChartCard(
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                 )
-                if (samples.isNotEmpty()) {
+                if (samples.size >= 2) {
                     Text(
                         text = "$minLabel – $maxLabel",
                         style = MaterialTheme.typography.labelSmall,

@@ -240,4 +240,72 @@ class HistoryViewModelTest {
             store.clear()
         }
     }
+
+    @Test
+    fun `deleting currently selected shoe clears shoe filter and restores runs`() = runBlocking {
+        val shoeA = shoeRepository.insertShoe(ShoeEntity(name = "Pegasus 41", createdAtMs = 100L))
+        val shoeB = shoeRepository.insertShoe(ShoeEntity(name = "Vaporfly 3", createdAtMs = 200L))
+
+        val run1 = runRepository.insertRun(
+            RunEntity(
+                status = RunStatus.COMPLETED,
+                title = "Morning Run",
+                runType = RunType.EASY,
+                startedAtMs = 1_000_000L,
+                movingTimeMs = 1_800_000L,
+                distanceMeters = 5_000.0,
+                shoeId = shoeA,
+            ),
+        )
+        val run2 = runRepository.insertRun(
+            RunEntity(
+                status = RunStatus.COMPLETED,
+                title = "Tempo Run",
+                runType = RunType.TEMPO,
+                startedAtMs = 2_000_000L,
+                movingTimeMs = 1_200_000L,
+                distanceMeters = 5_000.0,
+                shoeId = shoeB,
+            ),
+        )
+
+        val store = ViewModelStore()
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return HistoryViewModel(
+                    runRepository = runRepository,
+                    shoeRepository = shoeRepository,
+                    userSettingsRepository = userSettingsRepository,
+                ) as T
+            }
+        }
+        val vm = ViewModelProvider(store, factory)[HistoryViewModel::class.java]
+        val collectScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val collector = collectScope.launch { vm.uiState.collect {} }
+
+        try {
+            awaitOnMain {
+                vm.uiState.value.settingsState is UserSettingsLoadState.Ready &&
+                    vm.uiState.value.runs.size == 2
+            }
+
+            vm.onShoeFilterToggled(shoeA)
+            awaitOnMain {
+                vm.uiState.value.filterCriteria.shoeId == shoeA &&
+                    vm.uiState.value.runs.map { it.id } == listOf(run1)
+            }
+
+            shoeRepository.deleteShoeById(shoeA)
+            awaitOnMain {
+                vm.uiState.value.filterCriteria.shoeId == null &&
+                    vm.uiState.value.runs.map { it.id } == listOf(run2, run1)
+            }
+            assertEquals(null, vm.uiState.value.runs.first { it.id == run1 }.shoeName)
+        } finally {
+            collector.cancel()
+            collectScope.cancel()
+            store.clear()
+        }
+    }
 }

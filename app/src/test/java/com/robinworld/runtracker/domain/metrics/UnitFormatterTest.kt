@@ -68,4 +68,16 @@ class UnitFormatterTest {
         assertNull(UnitFormatter.computeSplitPaceSecPerKm(Double.NaN, 10_000L))
         assertNull(UnitFormatter.computeSplitPaceSecPerKm(1_000.0, 0L))
     }
+
+    @Test
+    fun `rounding rollover 59_6s advances minute cleanly without 60s overflow and negative pace fails closed`() {
+        assertEquals("5:00", UnitFormatter.formatPace(299.6, DistanceUnit.KM))
+        assertEquals("1:00", UnitFormatter.formatPace(59.6, DistanceUnit.KM))
+        assertEquals("01:00", UnitFormatter.formatDurationClock(59_600L))
+        assertEquals("1:00:00", UnitFormatter.formatDurationClock(3_599_600L))
+
+        assertEquals("--:--", UnitFormatter.formatPace(-300.0, DistanceUnit.KM))
+        assertEquals("--:-- /mi", UnitFormatter.formatPaceWithUnit(-1.0, DistanceUnit.MILE))
+        assertEquals("--:--", UnitFormatter.formatPace(0.0, DistanceUnit.KM))
+    }
 }

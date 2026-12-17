@@ -74,6 +74,7 @@ data class RunDetailCallbacks(
     val onScrubChart: (Float?) -> Unit = {},
     val onSaveMetadata: (title: String, notes: String, runType: RunType, shoeId: Long?) -> Unit = { _, _, _, _ -> },
     val onDeleteRun: () -> Unit = {},
+    val onDismissError: () -> Unit = {},
     val onExportGpx: ((Long) -> Unit)? = null,
 )
 
@@ -99,6 +100,7 @@ fun RunDetailRoute(
             onScrubChart = viewModel::onScrubChart,
             onSaveMetadata = viewModel::updateMetadata,
             onDeleteRun = viewModel::deleteRun,
+            onDismissError = viewModel::clearError,
             onExportGpx = onExportGpx,
         ),
         onNavigateBack = onNavigateBack,
@@ -118,6 +120,14 @@ fun RunDetailScreen(
     val scope = rememberCoroutineScope()
     var showEditDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(uiState.errorMessage) {
+        val message = uiState.errorMessage
+        if (!message.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(message)
+            callbacks.onDismissError()
+        }
+    }
 
     val readyContent = (uiState.loadState as? RunDetailLoadState.Ready)?.content
 

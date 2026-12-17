@@ -249,4 +249,61 @@ class RouteChartProjectionTest {
         assertEquals(10_000L, breakdown.first { it.zone == PaceZone.Z2_EASY }.durationMs)
         assertEquals(10_000L, breakdown.first { it.zone == PaceZone.Z5_INTERVAL }.durationMs)
     }
+
+    @Test
+    fun `edge cases 0 1 2 point tracks stationary speeds PR across segment break flat chart and invalid threshold pace`() {
+        // 0-point and 1-point tracks fail closed without segments
+        assertTrue(RouteChartProjection.projectRoute(emptyList(), 300.0).segments.isEmpty())
+        val singlePoint = listOf(
+            TrackPointSample(0, 0, 1_000L, 37.77, -122.42, altitudeMeters = 50.0, speedMps = 0f, cumulativeDistanceMeters = 0.0, isMoving = false),
+        )
+        val projectedSingle = RouteChartProjection.projectRoute(singlePoint, 300.0)
+        assertTrue(projectedSingle.segments.isEmpty())
+        assertEquals(1, projectedSingle.routePoints.size)
+
+        // 1-sample flat zero-distance chart series samples cleanly at 0..1 and fails closed outside
+        val singleSeries = RouteChartProjection.buildChartSeries(singlePoint)
+        assertTrue(singleSeries.hasAnyChartData)
+        assertEquals(1, singleSeries.elevationSamples.size)
+        assertTrue(singleSeries.paceSamples.isEmpty())
+        assertEquals(50.0, singleSeries.sampleAtFraction(0.5f)!!.elevationMeters!!, 0.001)
+        assertNull(singleSeries.sampleAtFraction(0.5f)!!.paceSecPerKm)
+        assertNull(singleSeries.sampleAtFraction(-0.1f))
+        assertNull(singleSeries.sampleAtFraction(1.1f))
+
+        // 2-point stationary/non-finite speed track + PR spanning segmentIndex break
+        val stationaryTwo = listOf(
+            TrackPointSample(0, 0, 1_000L, 37.770, -122.420, altitudeMeters = 100.0, speedMps = null, cumulativeDistanceMeters = 0.0, isMoving = false),
+            TrackPointSample(1, 0, 2_000L, 37.770, -122.420, altitudeMeters = 100.0, speedMps = Float.POSITIVE_INFINITY, cumulativeDistanceMeters = 0.0, isMoving = false),
+        )
+        val stationaryProjected = RouteChartProjection.projectRoute(stationaryTwo, 300.0)
+        assertEquals(1, stationaryProjected.segments.size)
+        assertEquals(0.0, stationaryProjected.segments.single().speedMps, 0.001)
+        val flatZeroSpanSeries = RouteChartProjection.buildChartSeries(stationaryTwo)
+        assertEquals(100.0, flatZeroSpanSeries.sampleAtFraction(0.25f)!!.elevationMeters!!, 0.001)
+        assertTrue(flatZeroSpanSeries.paceSamples.isEmpty())
+
+        // PR highlight spanning a segmentIndex break preserves both segments separately
+        val multiSegment = listOf(
+            TrackPointSample(0, 0, 0L, 37.770, -122.420, speedMps = 3.5f, cumulativeDistanceMeters = 0.0, isMoving = true),
+            TrackPointSample(1, 0, 10_000L, 37.771, -122.420, speedMps = 3.5f, cumulativeDistanceMeters = 35.0, isMoving = true),
+            TrackPointSample(2, 1, 50_000L, 37.775, -122.415, speedMps = 3.5f, cumulativeDistanceMeters = 35.0, isMoving = true),
+            TrackPointSample(3, 1, 60_000L, 37.776, -122.415, speedMps = 3.5f, cumulativeDistanceMeters = 70.0, isMoving = true),
+        )
+        val prMultiSeg = RouteChartProjection.projectRoute(
+            points = multiSegment,
+            thresholdPaceSecPerKm = 300.0,
+            selectedPrRange = PrPointRange(0, 3),
+        )
+        assertEquals(2, prMultiSeg.segments.size)
+        assertTrue(prMultiSeg.segments.all { it.isPrHighlighted })
+        assertEquals(listOf(0, 0, 1, 1), prMultiSeg.highlightedPoints.map { it.segmentIndex })
+
+        // Invalid thresholdPaceSecPerKm (<= 0, NaN, Infinity) falls back cleanly and sums to 100%
+        listOf(0.0, -250.0, Double.NaN, Double.POSITIVE_INFINITY).forEach { badThreshold ->
+            val breakdown = RouteChartProjection.computePaceZoneBreakdown(multiSegment, badThreshold)
+            assertEquals(100, breakdown.sumOf { it.percentage })
+            assertEquals(20_000L, breakdown.sumOf { it.durationMs })
+        }
+    }
 }

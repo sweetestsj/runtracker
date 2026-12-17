@@ -322,4 +322,131 @@ class RunDetailViewModelTest {
             store.clear()
         }
     }
+
+    @Test
+    fun `blank title fallback retired shoe preservation deselection shoe deletion and delete failure or race remain safe`() = runBlocking {
+        val activeShoe = shoeRepository.insertShoe(ShoeEntity(name = "Active Shoe", createdAtMs = 100L))
+        val assignedRetiredShoe = shoeRepository.insertShoe(
+            ShoeEntity(name = "Legacy Retired", isRetired = true, createdAtMs = 200L),
+        )
+        val otherRetiredShoe = shoeRepository.insertShoe(
+            ShoeEntity(name = "Other Retired", isRetired = true, createdAtMs = 300L),
+        )
+
+        val run1 = runRepository.insertRun(
+            RunEntity(
+                status = RunStatus.COMPLETED,
+                title = "Morning Run",
+                notes = "Keep me",
+                runType = RunType.EASY,
+                startedAtMs = 1_700_000_000_000L,
+                distanceMeters = 3_000.0,
+                movingTimeMs = 900_000L,
+                shoeId = assignedRetiredShoe,
+            ),
+        )
+        val run2 = runRepository.insertRun(
+            RunEntity(
+                status = RunStatus.COMPLETED,
+                title = "Second Run",
+                runType = RunType.TEMPO,
+                startedAtMs = 1_700_100_000_000L,
+                distanceMeters = 4_000.0,
+                movingTimeMs = 1_000_000L,
+                shoeId = activeShoe,
+            ),
+        )
+
+        val store = ViewModelStore()
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return RunDetailViewModel(
+                    savedStateHandle = SavedStateHandle(mapOf(RUN_DETAIL_ARG_ID to run1)),
+                    runRepository = runRepository,
+                    shoeRepository = shoeRepository,
+                    userSettingsRepository = userSettingsRepository,
+                ) as T
+            }
+        }
+        val vm = ViewModelProvider(store, factory)[RunDetailViewModel::class.java]
+        val collectScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val collector = collectScope.launch { vm.uiState.collect {} }
+
+        try {
+            awaitOnMain { vm.uiState.value.loadState is RunDetailLoadState.Ready }
+            val initial = (vm.uiState.value.loadState as RunDetailLoadState.Ready).content
+            assertEquals("Legacy Retired", initial.shoeName)
+            // Only active shoes + currently assigned retired shoe appear in editableShoes
+            assertEquals(
+                setOf(activeShoe, assignedRetiredShoe),
+                initial.editableShoes.map { it.id }.toSet(),
+            )
+            assertTrue(initial.editableShoes.none { it.id == otherRetiredShoe })
+
+            // Blank title trims & falls back to generated default title while preserving assigned shoe
+            vm.updateMetadata(
+                title = "   \n  ",
+                notes = "  trimmed note  ",
+                runType = RunType.RECOVERY,
+                shoeId = assignedRetiredShoe,
+            )
+            awaitOnMain {
+                val ready = vm.uiState.value.loadState as? RunDetailLoadState.Ready
+                ready?.content?.run?.notes == "trimmed note"
+            }
+            val afterBlankTitle = (vm.uiState.value.loadState as RunDetailLoadState.Ready).content
+            assertTrue(afterBlankTitle.displayTitle.endsWith("Run"))
+            assertEquals(assignedRetiredShoe, afterBlankTitle.run.shoeId)
+
+            // Deleting assigned shoe reactively clears shoeName to null via ON DELETE SET NULL
+            shoeRepository.deleteShoeById(assignedRetiredShoe)
+            awaitOnMain {
+                val ready = vm.uiState.value.loadState as? RunDetailLoadState.Ready
+                ready?.content?.shoeName == null && ready?.content?.run?.shoeId == null
+            }
+
+            // Assign activeShoe then explicitly deselect to null
+            vm.updateMetadata("Morning Run", "trimmed note", RunType.EASY, activeShoe)
+            awaitOnMain {
+                (vm.uiState.value.loadState as? RunDetailLoadState.Ready)?.content?.shoeName == "Active Shoe"
+            }
+            vm.updateMetadata("Morning Run", "trimmed note", RunType.EASY, null)
+            awaitOnMain {
+                val ready = vm.uiState.value.loadState as? RunDetailLoadState.Ready
+                ready?.content?.shoeName == null && ready?.content?.run?.shoeId == null
+            }
+
+            // SQLite trigger forces deleteRunById failure -> UI MUST NOT strand on Loading/Deleted
+            val sqliteDb = db.openHelper.writableDatabase
+            sqliteDb.execSQL(
+                """
+                CREATE TRIGGER fail_run_delete BEFORE DELETE ON runs
+                BEGIN
+                    SELECT RAISE(ABORT, 'Simulated delete error');
+                END;
+                """.trimIndent(),
+            )
+            vm.deleteRun()
+            awaitOnMain { vm.uiState.value.errorMessage != null }
+            assertTrue(vm.uiState.value.loadState is RunDetailLoadState.Ready)
+            assertEquals(false, vm.uiState.value.isDeleting)
+            assertNotNull(runRepository.getRunById(run1))
+            vm.clearError()
+            awaitOnMain { vm.uiState.value.errorMessage == null }
+            sqliteDb.execSQL("DROP TRIGGER fail_run_delete;")
+
+            // Race test: deleteRun(run1) immediately superseded by loadRun(run2) must NOT overwrite run2 with Deleted
+            vm.deleteRun()
+            vm.loadRun(run2)
+            awaitOnMain {
+                (vm.uiState.value.loadState as? RunDetailLoadState.Ready)?.content?.run?.id == run2
+            }
+            assertEquals("Second Run", (vm.uiState.value.loadState as RunDetailLoadState.Ready).content.displayTitle)
+        } finally {
+            collector.cancel()
+            collectScope.cancel()
+            store.clear()
+        }
+    }
 }
