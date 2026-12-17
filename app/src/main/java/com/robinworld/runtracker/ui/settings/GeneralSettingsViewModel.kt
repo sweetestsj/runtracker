@@ -44,6 +44,9 @@ data class GeneralSettingsUiState(
 }
 
 private data class GeneralDraftState(
+    val pendingUnit: DistanceUnit? = null,
+    val pendingUnitWrites: Int = 0,
+    val unitEditGen: Long = 0L,
     val lastSyncedUnit: DistanceUnit? = null,
     val thresholdPaceInput: String? = null,
     val thresholdPaceError: String? = null,
@@ -66,6 +69,7 @@ class GeneralSettingsViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val draftState = MutableStateFlow(GeneralDraftState())
+    private val unitWriteMutex = Mutex()
     private val thresholdWriteMutex = Mutex()
     private val goalWriteMutex = Mutex()
 
@@ -75,9 +79,16 @@ class GeneralSettingsViewModel @Inject constructor(
         draftState,
     ) { loadState, currentBestPrs, draft ->
         val ready = (loadState as? UserSettingsLoadState.Ready)?.settings
-        val unitChanged = ready != null &&
+        val effectiveUnit = draft.pendingUnit ?: ready?.distanceUnit
+        val unitChanged = effectiveUnit != null &&
             draft.lastSyncedUnit != null &&
-            draft.lastSyncedUnit != ready.distanceUnit
+            draft.lastSyncedUnit != effectiveUnit
+
+        val effectiveLoadState = if (loadState is UserSettingsLoadState.Ready && effectiveUnit != null) {
+            UserSettingsLoadState.Ready(loadState.settings.copy(distanceUnit = effectiveUnit))
+        } else {
+            loadState
+        }
 
         val prSamples = currentBestPrs.map { pr ->
             PrRecordSample(
@@ -90,27 +101,27 @@ class GeneralSettingsViewModel @Inject constructor(
         val estimate = ThresholdPaceEstimator.estimate(prSamples)
 
         val resolvedThresholdInput = when {
-            ready == null -> draft.thresholdPaceInput ?: "5:00"
+            ready == null || effectiveUnit == null -> draft.thresholdPaceInput ?: "5:00"
             !unitChanged && draft.thresholdPaceInput != null && (
                 draft.pendingThresholdWrites > 0 ||
                     draft.thresholdPaceError != null ||
                     isApproximatelyEqual(draft.lastSyncedThresholdPaceSecPerKm, ready.thresholdPaceSecPerKm)
                 ) -> draft.thresholdPaceInput
-            else -> UnitFormatter.formatPace(ready.thresholdPaceSecPerKm, ready.distanceUnit)
+            else -> UnitFormatter.formatPace(ready.thresholdPaceSecPerKm, effectiveUnit)
         }
 
         val resolvedGoalInput = when {
-            ready == null -> draft.weeklyGoalInput ?: "30"
+            ready == null || effectiveUnit == null -> draft.weeklyGoalInput ?: "30"
             !unitChanged && draft.weeklyGoalInput != null && (
                 draft.pendingGoalWrites > 0 ||
                     draft.weeklyGoalError != null ||
                     isApproximatelyEqual(draft.lastSyncedGoalMeters, ready.weeklyDistanceGoalMeters)
                 ) -> draft.weeklyGoalInput
-            else -> formatGoalInput(ready.weeklyDistanceGoalMeters, ready.distanceUnit)
+            else -> formatGoalInput(ready.weeklyDistanceGoalMeters, effectiveUnit)
         }
 
         GeneralSettingsUiState(
-            loadState = loadState,
+            loadState = effectiveLoadState,
             thresholdPaceInput = resolvedThresholdInput,
             thresholdPaceError = if (unitChanged) null else draft.thresholdPaceError,
             thresholdEstimate = estimate,
@@ -130,10 +141,15 @@ class GeneralSettingsViewModel @Inject constructor(
     }
 
     fun setDistanceUnit(unit: DistanceUnit) {
-        val currentSettings = uiState.value.settingsOrNull
-        draftState.update {
-            it.copy(
-                lastSyncedUnit = currentSettings?.distanceUnit ?: it.lastSyncedUnit,
+        var unitGen = 0L
+        draftState.update { current ->
+            val nextGen = current.unitEditGen + 1L
+            unitGen = nextGen
+            current.copy(
+                pendingUnit = unit,
+                pendingUnitWrites = current.pendingUnitWrites + 1,
+                unitEditGen = nextGen,
+                lastSyncedUnit = current.pendingUnit ?: uiState.value.settingsOrNull?.distanceUnit ?: current.lastSyncedUnit,
                 thresholdPaceInput = null,
                 thresholdPaceError = null,
                 thresholdEstimateMessage = null,
@@ -142,13 +158,27 @@ class GeneralSettingsViewModel @Inject constructor(
             )
         }
         viewModelScope.launch {
-            userSettingsRepository.setDistanceUnit(unit)
-            draftState.update { it.copy(lastSyncedUnit = unit) }
+            try {
+                unitWriteMutex.withLock {
+                    if (draftState.value.unitEditGen == unitGen) {
+                        userSettingsRepository.setDistanceUnit(unit)
+                    }
+                }
+            } finally {
+                draftState.update { current ->
+                    val remaining = (current.pendingUnitWrites - 1).coerceAtLeast(0)
+                    current.copy(
+                        pendingUnitWrites = remaining,
+                        pendingUnit = if (remaining == 0) null else current.pendingUnit,
+                        lastSyncedUnit = if (remaining == 0 && current.unitEditGen == unitGen) unit else current.lastSyncedUnit,
+                    )
+                }
+            }
         }
     }
 
     fun onThresholdPaceInputChanged(raw: String) {
-        val activeUnit = uiState.value.settingsOrNull?.distanceUnit ?: DistanceUnit.KM
+        val activeUnit = currentActiveUnit()
         val parsedSecPerKm = parseThresholdPaceToSecPerKm(raw, activeUnit)
         if (parsedSecPerKm == null) {
             draftState.update {
@@ -172,7 +202,7 @@ class GeneralSettingsViewModel @Inject constructor(
 
     fun estimateThresholdFromPrs() {
         val state = uiState.value
-        val activeUnit = state.settingsOrNull?.distanceUnit ?: DistanceUnit.KM
+        val activeUnit = currentActiveUnit()
         val estimate = state.thresholdEstimate
         if (estimate == null) {
             draftState.update {
@@ -230,14 +260,14 @@ class GeneralSettingsViewModel @Inject constructor(
     }
 
     fun selectWeeklyGoalPreset(valueInActiveUnit: Double) {
-        val activeUnit = uiState.value.settingsOrNull?.distanceUnit ?: DistanceUnit.KM
+        val activeUnit = currentActiveUnit()
         val meters = convertDisplayDistanceToMeters(valueInActiveUnit, activeUnit)
         val formatted = formatNumericDisplay(valueInActiveUnit)
         persistWeeklyGoal(rawInput = formatted, meters = meters, unit = activeUnit)
     }
 
     fun onWeeklyGoalInputChanged(raw: String) {
-        val activeUnit = uiState.value.settingsOrNull?.distanceUnit ?: DistanceUnit.KM
+        val activeUnit = currentActiveUnit()
         val trimmed = raw.trim()
         val parsed = trimmed.toDoubleOrNull()
         if (parsed == null || !parsed.isFinite() || parsed < 0.0 || parsed > MAX_DISPLAY_WEEKLY_GOAL) {
@@ -308,12 +338,18 @@ class GeneralSettingsViewModel @Inject constructor(
         }
     }
 
+    private fun currentActiveUnit(): DistanceUnit =
+        draftState.value.pendingUnit
+            ?: uiState.value.settingsOrNull?.distanceUnit
+            ?: DistanceUnit.KM
+
     private fun parseThresholdPaceToSecPerKm(raw: String, unit: DistanceUnit): Double? {
         val parts = raw.trim().split(':')
         if (parts.size != 2) return null
         val minsStr = parts[0].trim()
         val secsStr = parts[1].trim()
-        if (minsStr.isEmpty() || secsStr.length != 2) return null
+        if (minsStr.isEmpty() || !minsStr.all { it in '0'..'9' }) return null
+        if (secsStr.length != 2 || !secsStr.all { it in '0'..'9' }) return null
         val mins = minsStr.toIntOrNull() ?: return null
         val secs = secsStr.toIntOrNull() ?: return null
         if (mins < 0 || secs !in 0..59) return null

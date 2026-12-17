@@ -72,4 +72,39 @@ class ThresholdPaceEstimatorTest {
         )
         assertEquals(ThresholdPaceEstimator.MAX_THRESHOLD_PACE_SEC_PER_KM, superSlow!!, 0.001)
     }
+
+    @Test
+    fun `respects 1MI over 1K over MARATHON priority and handles negative or Long MAX durationMs`() {
+        val marOnly = ThresholdPaceEstimator.estimate(
+            listOf(PrRecordSample("MARATHON", 42_195.0, 12_658_500L)), // ~5:00/km * 0.89
+        )
+        assertEquals("MARATHON", marOnly!!.sourceDistanceKey)
+        assertEquals(300.0 * 0.89, marOnly.thresholdPaceSecPerKm, 0.1)
+
+        val oneKOverMar = ThresholdPaceEstimator.estimate(
+            listOf(
+                PrRecordSample("MARATHON", 42_195.0, 12_658_500L),
+                PrRecordSample("1K", 1_000.0, 240_000L), // 4:00/km * 1.16 = 278.4
+            ),
+        )
+        assertEquals("1K", oneKOverMar!!.sourceDistanceKey)
+        assertEquals(240.0 * 1.16, oneKOverMar.thresholdPaceSecPerKm, 0.01)
+
+        val oneMiOverOneK = ThresholdPaceEstimator.estimate(
+            listOf(
+                PrRecordSample("MARATHON", 42_195.0, 12_658_500L),
+                PrRecordSample("1K", 1_000.0, 240_000L),
+                PrRecordSample("1MI", 1_609.344, 402_336L), // 250 sec/km * 1.12 = 280.0
+            ),
+        )
+        assertEquals("1MI", oneMiOverOneK!!.sourceDistanceKey)
+        assertEquals(280.0, oneMiOverOneK.thresholdPaceSecPerKm, 0.05)
+
+        // Negative duration fails closed; Long.MAX_VALUE clamps safely to MAX_THRESHOLD_PACE_SEC_PER_KM
+        assertNull(ThresholdPaceEstimator.estimate(listOf(PrRecordSample("5K", 5_000.0, -5_000L))))
+        val hugeDuration = ThresholdPaceEstimator.estimateSecPerKm(
+            listOf(PrRecordSample("5K", 5_000.0, Long.MAX_VALUE)),
+        )
+        assertEquals(ThresholdPaceEstimator.MAX_THRESHOLD_PACE_SEC_PER_KM, hugeDuration!!, 0.001)
+    }
 }

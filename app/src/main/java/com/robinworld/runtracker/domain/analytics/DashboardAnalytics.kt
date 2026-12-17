@@ -144,6 +144,7 @@ object DashboardAnalytics {
                 .atOffset(safeZoneOffset)
                 .toLocalDate()
                 .toEpochDay()
+            if (epochDay > safeTodayEpochDay) continue
 
             val agg = aggregatesByDay.getOrPut(epochDay) { DayAggregate() }
             agg.distanceMeters += cleanDist
@@ -424,8 +425,9 @@ object DashboardAnalytics {
                 val agg = aggregatesByDay[day]
                 val dist = agg?.distanceMeters ?: 0.0
                 val count = agg?.runCount ?: 0
+                val hasActivity = agg?.hasActivity == true
                 val level = when {
-                    count <= 0 -> 0
+                    !hasActivity || count <= 0 -> 0
                     maxDist <= 0.0 || dist <= 0.0 -> 1
                     else -> {
                         val ratio = dist / maxDist

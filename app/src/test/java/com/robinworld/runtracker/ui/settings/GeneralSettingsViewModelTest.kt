@@ -146,8 +146,8 @@ class GeneralSettingsViewModelTest {
             }
             assertEquals(252.0, userSettingsRepository.settings.first().thresholdPaceSecPerKm, 0.01)
 
-            // Invalid threshold pace inputs do NOT overwrite DataStore
-            listOf("4:3", "4:65", "1:00", "abc", "").forEach { bad ->
+            // Invalid threshold pace inputs (including +sign, 60s, negative, overflow) do NOT overwrite DataStore
+            listOf("4:3", "4:60", "4:+5", "0:00", "-5:00", "999:99", "1:00", "abc", "").forEach { bad ->
                 vm.onThresholdPaceInputChanged(bad)
                 awaitOnMain { vm.uiState.value.thresholdPaceError != null }
                 assertNotNull(vm.uiState.value.thresholdPaceError)
@@ -176,8 +176,8 @@ class GeneralSettingsViewModelTest {
             }
             assertEquals(45_500.0, userSettingsRepository.settings.first().weeklyDistanceGoalMeters, 1.0)
 
-            // Invalid weekly goal does NOT overwrite 45.5 km
-            listOf("-5", "", "2000", "abc").forEach { bad ->
+            // Invalid weekly goal (negative, NaN, Infinity, 1e309, overflow) does NOT overwrite 45.5 km
+            listOf("-10", "-5", "", "NaN", "Infinity", "1e309", "2000", "abc").forEach { bad ->
                 vm.onWeeklyGoalInputChanged(bad)
                 awaitOnMain { vm.uiState.value.weeklyGoalError != null }
                 assertNotNull(vm.uiState.value.weeklyGoalError)
@@ -191,19 +191,33 @@ class GeneralSettingsViewModelTest {
             }
             assertEquals(50_000.0, userSettingsRepository.settings.first().weeklyDistanceGoalMeters, 1.0)
 
-            // Switching to MILE reformats inputs automatically & updates DataStore
+            // KM -> MILE -> KM round-trip preserves exact canonical values with zero rounding drift
             vm.setDistanceUnit(DistanceUnit.MILE)
             awaitOnMain {
                 vm.uiState.value.settingsOrNull?.distanceUnit == DistanceUnit.MILE &&
                     vm.uiState.value.thresholdPaceInput == "7:39" &&
                     vm.uiState.value.weeklyGoalInput == "31.1"
             }
+            vm.setDistanceUnit(DistanceUnit.KM)
+            awaitOnMain {
+                vm.uiState.value.settingsOrNull?.distanceUnit == DistanceUnit.KM &&
+                    vm.uiState.value.thresholdPaceInput == "4:45" &&
+                    vm.uiState.value.weeklyGoalInput == "50"
+            }
+            assertEquals(285.0, userSettingsRepository.settings.first().thresholdPaceSecPerKm, 0.001)
+            assertEquals(50_000.0, userSettingsRepository.settings.first().weeklyDistanceGoalMeters, 0.001)
 
-            // Typing "8:00" in MILE mode converts cleanly back to sec/km (~298.26 sec/km)
+            // Switching to MILE and IMMEDIATELY typing "8:00" converts using MILE (~298.26 sec/km), not stale KM
+            vm.setDistanceUnit(DistanceUnit.MILE)
             vm.onThresholdPaceInputChanged("8:00")
             awaitOnMain {
-                kotlin.math.abs((vm.uiState.value.settingsOrNull?.thresholdPaceSecPerKm ?: 0.0) - 298.26) < 0.2
+                val s = vm.uiState.value.settingsOrNull
+                s?.distanceUnit == DistanceUnit.MILE &&
+                    kotlin.math.abs(s.thresholdPaceSecPerKm - 298.26) < 0.2
             }
+            assertEquals(DistanceUnit.MILE, userSettingsRepository.settings.first().distanceUnit)
+            assertEquals(298.26, userSettingsRepository.settings.first().thresholdPaceSecPerKm, 0.2)
+            assertEquals("8:00", vm.uiState.value.thresholdPaceInput)
 
             // Auto-Pause, speed threshold, keep-screen-on, and battery status
             vm.setAutoPauseEnabled(false)

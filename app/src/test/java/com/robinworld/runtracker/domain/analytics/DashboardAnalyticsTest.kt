@@ -169,4 +169,99 @@ class DashboardAnalyticsTest {
         assertEquals(FormStatus.OVERREACHING, DashboardAnalytics.classifyFormStatus(-30.0))
         assertEquals(FormStatus.NO_DATA, DashboardAnalytics.classifyFormStatus(Double.NaN))
     }
+
+    @Test
+    fun `future-dated runs inside current week and month and zero-activity runs are excluded consistently`() {
+        val wednesday = LocalDate.of(2025, 3, 12)
+        val thursdayFuture = wednesday.plusDays(1) // same ISO week & same month, but tomorrow!
+        val tuesday = wednesday.minusDays(1)
+
+        val runs = listOf(
+            RunSummaryInput(1L, epochMsAtUtcDay(tuesday), 5_000.0, 1_500_000L, rtss = 40.0),
+            // Future run tomorrow (Thursday) MUST be excluded from ALL aggregates
+            RunSummaryInput(2L, epochMsAtUtcDay(thursdayFuture), 20_000.0, 6_000_000L, rtss = 150.0),
+            // Zero-distance zero-time run today yields heatmap level 0 and streak 0 for today
+            RunSummaryInput(3L, epochMsAtUtcDay(wednesday), 0.0, 0L, rtss = null),
+        )
+
+        val snapW4 = DashboardAnalytics.compute(runs, 20_000.0, wednesday.toEpochDay(), 0, VolumeRange.W4)
+        val snapY1 = DashboardAnalytics.compute(runs, 20_000.0, wednesday.toEpochDay(), 0, VolumeRange.Y1)
+
+        assertEquals(2, snapW4.totalRunCount)
+        assertEquals(5_000.0, snapW4.weeklySummary.weeklyDistanceMeters, 0.001)
+        assertEquals(5_000.0, snapW4.volumeBuckets.last().distanceMeters, 0.001)
+        assertEquals(5_000.0, snapY1.volumeBuckets.last().distanceMeters, 0.001)
+        assertEquals(1, snapW4.streak.currentStreakDays)
+        // Zero-activity run on wednesday has heatmap intensity 0; future run on thursday has intensity 0
+        assertEquals(0, snapW4.heatmapDays.first { it.epochDay == wednesday.toEpochDay() }.intensityLevel)
+        assertEquals(0, snapW4.heatmapDays.first { it.epochDay == thursdayFuture.toEpochDay() }.intensityLevel)
+    }
+
+    @Test
+    fun `Sunday vs Monday ISO rollover leap-year Feb 2024 and Jan 2026 Y1 boundaries and heatmap alignment`() {
+        // Sunday 23:59 UTC belongs to old week; Monday 00:00 UTC starts new week
+        val oldSundayLate = LocalDate.of(2025, 3, 9).atTime(23, 59).toInstant(ZoneOffset.UTC).toEpochMilli()
+        val newMondayMidnight = LocalDate.of(2025, 3, 10).atTime(0, 0).toInstant(ZoneOffset.UTC).toEpochMilli()
+        val rolloverSnap = DashboardAnalytics.compute(
+            runs = listOf(
+                RunSummaryInput(1L, oldSundayLate, 10_000.0, 3_000_000L),
+                RunSummaryInput(2L, newMondayMidnight, 4_000.0, 1_200_000L),
+            ),
+            weeklyGoalMeters = 20_000.0,
+            todayEpochDay = LocalDate.of(2025, 3, 10).toEpochDay(),
+            zoneOffsetSeconds = 0,
+            volumeRange = VolumeRange.W4,
+        )
+        assertEquals(4_000.0, rolloverSnap.weeklySummary.weeklyDistanceMeters, 0.001)
+        assertEquals(1, rolloverSnap.weeklySummary.weeklyRunCount)
+        assertEquals(10_000.0, rolloverSnap.volumeBuckets[2].distanceMeters, 0.001)
+        assertEquals(4_000.0, rolloverSnap.volumeBuckets[3].distanceMeters, 0.001)
+
+        // Heatmap Mon-Sun alignment & outlier scaling
+        assertEquals(java.time.DayOfWeek.MONDAY, LocalDate.ofEpochDay(rolloverSnap.heatmapDays.first().epochDay).dayOfWeek)
+        assertEquals(java.time.DayOfWeek.SUNDAY, LocalDate.ofEpochDay(rolloverSnap.heatmapDays.last().epochDay).dayOfWeek)
+
+        val outlierSnap = DashboardAnalytics.compute(
+            runs = listOf(
+                RunSummaryInput(1L, epochMsAtUtcDay(LocalDate.of(2025, 3, 10)), 100.0, 60_000L),
+                RunSummaryInput(2L, epochMsAtUtcDay(LocalDate.of(2025, 3, 11)), 40_000.0, 10_000_000L),
+            ),
+            weeklyGoalMeters = 50_000.0,
+            todayEpochDay = LocalDate.of(2025, 3, 11).toEpochDay(),
+        )
+        assertEquals(1, outlierSnap.heatmapDays.first { it.epochDay == LocalDate.of(2025, 3, 10).toEpochDay() }.intensityLevel)
+        assertEquals(4, outlierSnap.heatmapDays.first { it.epochDay == LocalDate.of(2025, 3, 11).toEpochDay() }.intensityLevel)
+
+        // Leap-year Feb 29, 2024 included inside Y1 window ending Jan 2025; Jan 2026 vs Jan 2025 isolated cleanly
+        val feb29_2024 = LocalDate.of(2024, 2, 29)
+        val jan2025 = LocalDate.of(2025, 1, 15)
+        val jan2026 = LocalDate.of(2026, 1, 15)
+        val leapYearSnap = DashboardAnalytics.compute(
+            runs = listOf(
+                RunSummaryInput(1L, epochMsAtUtcDay(feb29_2024), 7_000.0, 2_000_000L),
+                RunSummaryInput(2L, epochMsAtUtcDay(jan2025), 9_000.0, 2_500_000L),
+            ),
+            weeklyGoalMeters = 20_000.0,
+            todayEpochDay = jan2025.toEpochDay(),
+            volumeRange = VolumeRange.Y1,
+        )
+        assertEquals("Feb", leapYearSnap.volumeBuckets.first().label)
+        assertEquals(7_000.0, leapYearSnap.volumeBuckets.first().distanceMeters, 0.001)
+        assertEquals("Jan", leapYearSnap.volumeBuckets.last().label)
+        assertEquals(9_000.0, leapYearSnap.volumeBuckets.last().distanceMeters, 0.001)
+
+        // At Jan 2026, Jan 2025 (13 months prior) is excluded while Feb 2025..Jan 2026 (12 months) are tracked
+        val jan2026Snap = DashboardAnalytics.compute(
+            runs = listOf(
+                RunSummaryInput(1L, epochMsAtUtcDay(jan2025), 9_000.0, 2_500_000L),
+                RunSummaryInput(2L, epochMsAtUtcDay(jan2026), 11_000.0, 3_000_000L),
+            ),
+            weeklyGoalMeters = 20_000.0,
+            todayEpochDay = jan2026.toEpochDay(),
+            volumeRange = VolumeRange.Y1,
+        )
+        assertEquals("Feb", jan2026Snap.volumeBuckets.first().label)
+        assertEquals("Jan", jan2026Snap.volumeBuckets.last().label)
+        assertEquals(11_000.0, jan2026Snap.volumeBuckets.last().distanceMeters, 0.001)
+    }
 }
