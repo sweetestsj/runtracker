@@ -20,7 +20,7 @@ class DomainPurityTest {
 
         assertTrue("Expected domain Kotlin files", kotlinFiles.size >= 11)
 
-        val forbidden = listOf("import android.", "import androidx.")
+        val forbidden = listOf("import android.", "import androidx.", "import org.json.")
         val violations = ArrayList<String>()
 
         for (file in kotlinFiles) {

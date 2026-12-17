@@ -35,4 +35,13 @@ interface TrackPointDao {
 
     @Query("DELETE FROM track_points WHERE runId = :runId")
     suspend fun deleteByRunId(runId: Long)
+
+    @Query("SELECT * FROM track_points ORDER BY runId ASC, sequenceIndex ASC")
+    suspend fun getAll(): List<TrackPointEntity>
+
+    @Query("DELETE FROM track_points")
+    suspend fun deleteAll()
+
+    @Query("SELECT COUNT(*) FROM track_points")
+    fun observeCount(): Flow<Int>
 }

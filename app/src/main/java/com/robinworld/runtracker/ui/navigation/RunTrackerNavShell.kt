@@ -58,6 +58,10 @@ import com.robinworld.runtracker.ui.settings.AudioCueSettingsCallbacks
 import com.robinworld.runtracker.ui.settings.AudioCueSettingsRoute
 import com.robinworld.runtracker.ui.settings.AudioCueSettingsScreen
 import com.robinworld.runtracker.ui.settings.AudioCueSettingsUiState
+import com.robinworld.runtracker.ui.settings.DataBackupCallbacks
+import com.robinworld.runtracker.ui.settings.DataBackupRoute
+import com.robinworld.runtracker.ui.settings.DataBackupScreen
+import com.robinworld.runtracker.ui.settings.DataBackupUiState
 import com.robinworld.runtracker.ui.settings.GeneralSettingsCallbacks
 import com.robinworld.runtracker.ui.settings.GeneralSettingsRoute
 import com.robinworld.runtracker.ui.settings.GeneralSettingsScreen
@@ -66,6 +70,7 @@ import dagger.hilt.internal.GeneratedComponentManager
 
 const val AUDIO_CUE_SETTINGS_ROUTE = "audio_cue_settings"
 const val GENERAL_SETTINGS_ROUTE = "general_settings"
+const val DATA_BACKUP_ROUTE = "data_backup"
 const val SHOES_ROUTE = "shoes"
 const val RUN_DETAIL_ROUTE_BASE = "run_detail"
 const val RUN_DETAIL_ROUTE = "$RUN_DETAIL_ROUTE_BASE/{$RUN_DETAIL_ARG_ID}"
@@ -108,6 +113,12 @@ fun RunTrackerNavShell(
 
     val navigateToShoes = {
         navController.navigate(SHOES_ROUTE) {
+            launchSingleTop = true
+        }
+    }
+
+    val navigateToDataBackup = {
+        navController.navigate(DATA_BACKUP_ROUTE) {
             launchSingleTop = true
         }
     }
@@ -232,6 +243,7 @@ fun RunTrackerNavShell(
                     onOpenAudioCueSettings = navigateToAudioCueSettings,
                     onOpenGeneralSettings = navigateToGeneralSettings,
                     onOpenShoes = navigateToShoes,
+                    onOpenDataBackup = navigateToDataBackup,
                 )
             }
             composable(SHOES_ROUTE) {
@@ -296,6 +308,19 @@ fun RunTrackerNavShell(
                             loadState = UserSettingsLoadState.Ready(UserSettings()),
                         ),
                         callbacks = AudioCueSettingsCallbacks(),
+                        onNavigateBack = { navController.popBackStack() },
+                    )
+                }
+            }
+            composable(DATA_BACKUP_ROUTE) {
+                if (hasHilt) {
+                    DataBackupRoute(
+                        onNavigateBack = { navController.popBackStack() },
+                    )
+                } else {
+                    DataBackupScreen(
+                        uiState = DataBackupUiState(),
+                        callbacks = DataBackupCallbacks(),
                         onNavigateBack = { navController.popBackStack() },
                     )
                 }

@@ -20,11 +20,15 @@ import com.robinworld.runtracker.data.db.RunType
 import com.robinworld.runtracker.data.db.ShoeEntity
 import com.robinworld.runtracker.data.db.SplitEntity
 import com.robinworld.runtracker.data.db.TrackPointEntity
+import com.robinworld.runtracker.data.export.BackupRepository
 import com.robinworld.runtracker.data.prefs.DistanceUnit
 import com.robinworld.runtracker.data.prefs.UserSettingsRepository
 import com.robinworld.runtracker.data.repository.RunRepository
 import com.robinworld.runtracker.data.repository.ShoeRepository
+import com.robinworld.runtracker.service.Clock
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -57,7 +61,12 @@ class RunDetailViewModelTest {
     private lateinit var runRepository: RunRepository
     private lateinit var shoeRepository: ShoeRepository
     private lateinit var userSettingsRepository: UserSettingsRepository
+    private lateinit var backupRepository: BackupRepository
     private lateinit var dataStoreScope: CoroutineScope
+
+    private val testClock = object : Clock {
+        override fun nowMs(): Long = 1_700_000_000_000L
+    }
 
     @Before
     fun setUp() {
@@ -84,6 +93,16 @@ class RunDetailViewModelTest {
             produceFile = { prefsFile },
         )
         userSettingsRepository = UserSettingsRepository(dataStore)
+        backupRepository = BackupRepository(
+            database = db,
+            shoeDao = db.shoeDao(),
+            runDao = db.runDao(),
+            trackPointDao = db.trackPointDao(),
+            splitDao = db.splitDao(),
+            personalRecordDao = db.personalRecordDao(),
+            userSettingsRepository = userSettingsRepository,
+            clock = testClock,
+        )
     }
 
     @After
@@ -113,6 +132,7 @@ class RunDetailViewModelTest {
                 runRepository = runRepository,
                 shoeRepository = shoeRepository,
                 userSettingsRepository = userSettingsRepository,
+                backupRepository = backupRepository,
             )
             assertTrue(vmMissing.uiState.value.loadState is RunDetailLoadState.NotFound)
 
@@ -121,6 +141,7 @@ class RunDetailViewModelTest {
                 runRepository = runRepository,
                 shoeRepository = shoeRepository,
                 userSettingsRepository = userSettingsRepository,
+                backupRepository = backupRepository,
             )
             assertTrue(vmBadString.uiState.value.loadState is RunDetailLoadState.NotFound)
 
@@ -129,6 +150,7 @@ class RunDetailViewModelTest {
                 runRepository = runRepository,
                 shoeRepository = shoeRepository,
                 userSettingsRepository = userSettingsRepository,
+                backupRepository = backupRepository,
             )
             assertTrue(vmNegative.uiState.value.loadState is RunDetailLoadState.NotFound)
         } finally {
@@ -224,6 +246,7 @@ class RunDetailViewModelTest {
                     runRepository = runRepository,
                     shoeRepository = shoeRepository,
                     userSettingsRepository = userSettingsRepository,
+                    backupRepository = backupRepository,
                 ) as T
             }
         }
@@ -297,11 +320,29 @@ class RunDetailViewModelTest {
             }
             assertEquals("Older Run", (vm.uiState.value.loadState as RunDetailLoadState.Ready).content.displayTitle)
 
-            // Switch back to targetRunId and delete -> promotes olderRunId 1K PR & clears shoe2 mileage
+            // Switch back to targetRunId, export GPX, and delete -> promotes olderRunId 1K PR & clears shoe2 mileage
             vm.loadRun(targetRunId)
             awaitOnMain {
                 (vm.uiState.value.loadState as? RunDetailLoadState.Ready)?.content?.run?.id == targetRunId
             }
+
+            val suggestedName = vm.suggestedGpxFilename()
+            assertNotNull(suggestedName)
+            assertTrue(suggestedName!!.endsWith(".gpx"))
+
+            val gpxOut = ByteArrayOutputStream()
+            vm.exportGpx { gpxOut }
+            awaitOnMain { !vm.uiState.value.isExportingGpx && vm.uiState.value.statusMessage != null }
+            assertTrue(vm.uiState.value.statusMessage!!.contains("GPX exported"))
+            val gpxXml = gpxOut.toString(StandardCharsets.UTF_8.name())
+            assertTrue(gpxXml.contains("<gpx version=\"1.1\""))
+            assertTrue(gpxXml.contains("<trkseg>"))
+            vm.clearStatus()
+
+            vm.exportGpx { null }
+            awaitOnMain { !vm.uiState.value.isExportingGpx && vm.uiState.value.errorMessage != null }
+            vm.clearError()
+
             val shoesBeforeDelete = shoeRepository.observeAllShoesWithDistance().first()
             assertEquals(1_700.0, shoesBeforeDelete.first { it.shoe.id == shoe2 }.totalDistanceMeters, 0.01)
 
@@ -366,6 +407,7 @@ class RunDetailViewModelTest {
                     runRepository = runRepository,
                     shoeRepository = shoeRepository,
                     userSettingsRepository = userSettingsRepository,
+                    backupRepository = backupRepository,
                 ) as T
             }
         }

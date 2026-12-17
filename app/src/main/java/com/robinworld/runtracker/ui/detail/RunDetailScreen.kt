@@ -1,5 +1,7 @@
 package com.robinworld.runtracker.ui.detail
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -74,6 +77,7 @@ data class RunDetailCallbacks(
     val onScrubChart: (Float?) -> Unit = {},
     val onSaveMetadata: (title: String, notes: String, runType: RunType, shoeId: Long?) -> Unit = { _, _, _, _ -> },
     val onDeleteRun: () -> Unit = {},
+    val onDismissStatus: () -> Unit = {},
     val onDismissError: () -> Unit = {},
     val onExportGpx: ((Long) -> Unit)? = null,
 )
@@ -86,6 +90,14 @@ fun RunDetailRoute(
     viewModel: RunDetailViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val createGpxLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/gpx+xml"),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportGpx { context.contentResolver.openOutputStream(uri) }
+        }
+    }
 
     LaunchedEffect(uiState.loadState) {
         if (uiState.loadState is RunDetailLoadState.Deleted) {
@@ -100,8 +112,12 @@ fun RunDetailRoute(
             onScrubChart = viewModel::onScrubChart,
             onSaveMetadata = viewModel::updateMetadata,
             onDeleteRun = viewModel::deleteRun,
+            onDismissStatus = viewModel::clearStatus,
             onDismissError = viewModel::clearError,
-            onExportGpx = onExportGpx,
+            onExportGpx = onExportGpx ?: { _ ->
+                val filename = viewModel.suggestedGpxFilename() ?: "runtracker_run.gpx"
+                createGpxLauncher.launch(filename)
+            },
         ),
         onNavigateBack = onNavigateBack,
         modifier = modifier,
@@ -120,6 +136,14 @@ fun RunDetailScreen(
     val scope = rememberCoroutineScope()
     var showEditDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(uiState.statusMessage) {
+        val message = uiState.statusMessage
+        if (!message.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(message)
+            callbacks.onDismissStatus()
+        }
+    }
 
     LaunchedEffect(uiState.errorMessage) {
         val message = uiState.errorMessage
@@ -176,10 +200,11 @@ fun RunDetailScreen(
                                     handler(readyContent.run.id)
                                 } else {
                                     scope.launch {
-                                        snackbarHostState.showSnackbar("GPX export coming in Milestone 6")
+                                        snackbarHostState.showSnackbar("GPX export unavailable")
                                     }
                                 }
                             },
+                            enabled = !uiState.isExportingGpx && !uiState.isDeleting,
                             modifier = Modifier.testTag("detail_export_gpx_btn"),
                         ) {
                             Icon(

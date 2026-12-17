@@ -21,6 +21,7 @@ fun MoreScreen(
     onOpenAudioCueSettings: () -> Unit = {},
     onOpenGeneralSettings: () -> Unit = {},
     onOpenShoes: () -> Unit = {},
+    onOpenDataBackup: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -103,21 +104,22 @@ fun MoreScreen(
             }
         }
         Card(
+            onClick = onOpenDataBackup,
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("more_backup_placeholder_item"),
+                .testTag("more_data_backup_item"),
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = "Data & GPX Backup",
+                    text = "Data & Backup",
                     style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
-                    text = "Export GPX routes, import GPX, and JSON backup/restore (Milestone 6).",
+                    text = "Export full ZIP archive and restore runs, shoes, PRs & settings",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

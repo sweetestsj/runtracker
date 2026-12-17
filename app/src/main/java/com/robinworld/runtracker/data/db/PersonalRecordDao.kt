@@ -77,4 +77,13 @@ interface PersonalRecordDao {
 
     @Query("DELETE FROM personal_records WHERE runId = :runId")
     suspend fun deleteByRunId(runId: Long)
+
+    @Query("SELECT * FROM personal_records ORDER BY id ASC")
+    suspend fun getAll(): List<PersonalRecordEntity>
+
+    @Query("DELETE FROM personal_records")
+    suspend fun deleteAll()
+
+    @Query("SELECT COUNT(*) FROM personal_records")
+    fun observeCount(): Flow<Int>
 }

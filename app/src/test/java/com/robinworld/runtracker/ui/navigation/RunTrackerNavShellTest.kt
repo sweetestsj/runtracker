@@ -68,6 +68,13 @@ class RunTrackerNavShellTest {
         composeRule.onNodeWithTag(TopLevelDestination.MORE.tabTestTag).assertDoesNotExist()
         composeRule.onNodeWithTag("shoes_back_btn").performClick()
         composeRule.onNodeWithTag(TopLevelDestination.MORE.screenTestTag).assertIsDisplayed()
+
+        // More -> Data & Backup -> Back
+        composeRule.onNodeWithTag("more_data_backup_item").performScrollTo().performClick()
+        composeRule.onNodeWithTag("screen_data_backup").assertIsDisplayed()
+        composeRule.onNodeWithTag(TopLevelDestination.MORE.tabTestTag).assertDoesNotExist()
+        composeRule.onNodeWithTag("data_backup_back_btn").performClick()
+        composeRule.onNodeWithTag(TopLevelDestination.MORE.screenTestTag).assertIsDisplayed()
     }
 
     @Test
