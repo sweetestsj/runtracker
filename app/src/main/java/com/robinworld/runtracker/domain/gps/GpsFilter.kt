@@ -97,6 +97,60 @@ class GpsFilter(
 
     private val rollingMovingPoints = ArrayDeque<FilteredTrackPoint>()
 
+    fun currentMovingTimeMs(): Long = movingTimeMs
+
+    fun restoreFromPoints(
+        points: List<FilteredTrackPoint>,
+        initialMovingTimeMs: Long,
+        paused: Boolean,
+    ) {
+        isPaused = paused
+        startNewSegmentOnNextFix = false
+        rollingMovingPoints.clear()
+
+        val validPoints = points
+            .asSequence()
+            .filter {
+                GeoMath.isValidCoordinate(it.latitude, it.longitude) &&
+                    it.timestampMs >= 0L &&
+                    it.cumulativeDistanceMeters.isFinite() &&
+                    it.cumulativeDistanceMeters >= 0.0
+            }
+            .sortedWith(compareBy<FilteredTrackPoint> { it.sequenceIndex }.thenBy { it.timestampMs })
+            .toList()
+
+        if (validPoints.isEmpty()) {
+            currentSegmentIndex = 0
+            firstTimestampMs = null
+            lastTimestampMs = null
+            lastMovingAnchorLat = 0.0
+            lastMovingAnchorLon = 0.0
+            hasAcceptedFix = false
+            nextSequenceIndex = 0
+            cumulativeDistanceMeters = 0.0
+            movingTimeMs = initialMovingTimeMs.coerceAtLeast(0L)
+            return
+        }
+
+        val last = validPoints.last()
+        firstTimestampMs = validPoints.first().timestampMs
+        lastTimestampMs = last.timestampMs
+        lastMovingAnchorLat = last.latitude
+        lastMovingAnchorLon = last.longitude
+        hasAcceptedFix = true
+        currentSegmentIndex = last.segmentIndex.coerceAtLeast(0)
+        nextSequenceIndex = (last.sequenceIndex + 1).coerceAtLeast(validPoints.size)
+        cumulativeDistanceMeters = last.cumulativeDistanceMeters
+        movingTimeMs = maxOf(initialMovingTimeMs.coerceAtLeast(0L), last.movingTimeMs)
+
+        for (pt in validPoints) {
+            if (pt.segmentIndex == currentSegmentIndex && pt.isMoving) {
+                rollingMovingPoints.addLast(pt)
+            }
+        }
+        trimRollingWindow()
+    }
+
     fun updateConfig(newConfig: GpsFilterConfig) {
         config = newConfig
     }

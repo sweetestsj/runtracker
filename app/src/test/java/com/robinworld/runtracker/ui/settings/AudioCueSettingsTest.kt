@@ -1,0 +1,198 @@
+package com.robinworld.runtracker.ui.settings
+
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.emptyPreferences
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.robinworld.runtracker.data.prefs.CueTriggerMode
+import com.robinworld.runtracker.data.prefs.UserSettingsRepository
+import com.robinworld.runtracker.service.AudioFocusController
+import com.robinworld.runtracker.service.TtsEngine
+import com.robinworld.runtracker.service.UtteranceListener
+import com.robinworld.runtracker.service.VoiceCueSpeaker
+import com.robinworld.runtracker.ui.theme.RunTrackerTheme
+import java.io.File
+import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class AudioCueSettingsTest {
+
+    @get:Rule(order = 0)
+    val tempFolder = TemporaryFolder()
+
+    @get:Rule(order = 1)
+    val composeRule = createComposeRule()
+
+    private class FakeTtsEngine : TtsEngine {
+        var listener: UtteranceListener? = null
+        val spoken = ArrayList<String>()
+        var lastRate: Float? = null
+
+        override fun setOnUtteranceCompletedListener(listener: UtteranceListener) {
+            this.listener = listener
+        }
+
+        override fun setSpeechRate(rate: Float) {
+            lastRate = rate
+        }
+
+        override fun setLanguage(locale: Locale): Boolean = true
+
+        override fun speak(text: String, utteranceId: String): Boolean {
+            spoken.add(text)
+            listener?.onDone(utteranceId)
+            return true
+        }
+
+        override fun stop() = Unit
+        override fun shutdown() = Unit
+    }
+
+    private class NoopFocusController : AudioFocusController {
+        override fun requestTransientDuckFocus(): Boolean = true
+        override fun abandonFocus() = Unit
+    }
+
+    private lateinit var dataStoreScope: CoroutineScope
+    private lateinit var repo: UserSettingsRepository
+    private lateinit var fakeTts: FakeTtsEngine
+    private lateinit var speaker: VoiceCueSpeaker
+    private lateinit var viewModel: AudioCueSettingsViewModel
+
+    @Before
+    fun setUp() {
+        val file = File(tempFolder.newFolder(), "audio_settings.preferences_pb")
+        dataStoreScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dataStore = PreferenceDataStoreFactory.create(
+            corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+            scope = dataStoreScope,
+            produceFile = { file },
+        )
+        repo = UserSettingsRepository(dataStore)
+        fakeTts = FakeTtsEngine()
+        speaker = VoiceCueSpeaker(fakeTts, NoopFocusController())
+        viewModel = AudioCueSettingsViewModel(repo, speaker)
+    }
+
+    @After
+    fun tearDown() {
+        dataStoreScope.cancel()
+    }
+
+    @Test
+    fun `AudioCueSettingsScreen persists trigger mode presets custom integer validation spoken fields and Test Cue preview`() {
+        composeRule.setContent {
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            RunTrackerTheme(dynamicColor = false) {
+                AudioCueSettingsScreen(
+                    uiState = uiState,
+                    callbacks = AudioCueSettingsCallbacks(
+                        onAudioCuesEnabledChanged = viewModel::setAudioCuesEnabled,
+                        onTriggerModeSelected = viewModel::setCueTriggerMode,
+                        onDistancePresetSelected = viewModel::selectDistancePreset,
+                        onCustomDistanceChanged = viewModel::onCustomDistanceInputChanged,
+                        onTimePresetSelected = viewModel::selectTimePreset,
+                        onCustomTimeChanged = viewModel::onCustomTimeInputChanged,
+                        onSpeakDistanceChanged = viewModel::setCueSpeakDistance,
+                        onSpeakDurationChanged = viewModel::setCueSpeakDuration,
+                        onSpeakIntervalPaceChanged = viewModel::setCueSpeakIntervalPace,
+                        onSpeakAvgPaceChanged = viewModel::setCueSpeakAvgPace,
+                        onSpeakCurrentPaceChanged = viewModel::setCueSpeakCurrentPace,
+                        onSpeakElevationGainChanged = viewModel::setCueSpeakElevationGain,
+                        onSpeakRunEventsChanged = viewModel::setCueSpeakRunEvents,
+                        onSpeechRateChanged = viewModel::setCueSpeechRate,
+                        onTestCueClicked = viewModel::testCue,
+                    ),
+                )
+            }
+        }
+
+        // Wait for real DataStore to emit Ready
+        composeRule.waitUntil(3_000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            runCatching {
+                composeRule.onNodeWithTag("audio_cue_master_switch").assertIsOn()
+                true
+            }.getOrDefault(false)
+        }
+
+        // Select 250m preset
+        composeRule.onNodeWithTag("cue_distance_preset_250").performScrollTo().performClick()
+        composeRule.waitUntil(3_000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            runBlocking { repo.settings.first().cueDistanceIntervalMeters == 250 }
+        }
+
+        // Invalid custom distance ("0") shows validation error and does NOT overwrite 250m
+        composeRule.onNodeWithTag("cue_custom_distance_input").performScrollTo().performTextReplacement("0")
+        composeRule.onNodeWithText("Enter an integer >= 1").assertIsDisplayed()
+        assertEquals(250, runBlocking { repo.settings.first().cueDistanceIntervalMeters })
+
+        // Valid custom distance ("750") clears error and persists
+        composeRule.onNodeWithTag("cue_custom_distance_input").performTextReplacement("750")
+        composeRule.waitUntil(3_000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            runBlocking { repo.settings.first().cueDistanceIntervalMeters == 750 }
+        }
+
+        // Switch to TIME mode and click 60s preset
+        composeRule.onNodeWithTag("cue_mode_time").performScrollTo().performClick()
+        composeRule.waitUntil(3_000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            runBlocking { repo.settings.first().cueTriggerMode == CueTriggerMode.TIME }
+        }
+        composeRule.onNodeWithTag("cue_time_preset_60").performScrollTo().performClick()
+        composeRule.waitUntil(3_000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            runBlocking { repo.settings.first().cueTimeIntervalSeconds == 60 }
+        }
+
+        // Toggle Current Pace ON
+        composeRule.onNodeWithTag("cue_field_current_pace").performScrollTo().performClick()
+        composeRule.waitUntil(3_000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            runBlocking { repo.settings.first().cueSpeakCurrentPace }
+        }
+
+        // Test Cue button speaks formatted phrase via VoiceCueSpeaker and displays preview card
+        composeRule.onNodeWithTag("cue_test_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("cue_test_preview_card").performScrollTo().assertIsDisplayed()
+        assertTrue(fakeTts.spoken.isNotEmpty())
+        assertTrue(fakeTts.spoken.last().contains("Current pace"))
+
+        // Master switch OFF disables and persists
+        composeRule.onNodeWithTag("audio_cue_master_switch").performScrollTo().performClick()
+        composeRule.waitUntil(3_000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            runBlocking { !repo.settings.first().audioCuesEnabled }
+        }
+        composeRule.onNodeWithTag("audio_cue_master_switch").assertIsOff()
+    }
+}

@@ -14,6 +14,7 @@
 - `RunTrackerApplication` (`@HiltAndroidApp`) and `MainActivity` (`@AndroidEntryPoint`) with edge-to-edge Material 3 UI.
 - `di/DatabaseModule.kt`: Hilt singleton provider for `RunTrackerDatabase` (`runtracker.db`) and all 5 Room DAOs.
 - `di/PreferencesModule.kt`: Hilt singleton provider for Jetpack `DataStore<Preferences>` (`user_settings`) configured with `ReplaceFileCorruptionHandler { emptyPreferences() }`.
+- `di/TrackingModule.kt`: Hilt singleton bindings for `TtsEngine` (`AndroidTtsEngine`), `AudioFocusController` (`AndroidAudioFocusController`), `LocationClient` (`FusedLocationClientImpl`), `RunServiceBridge` (`AndroidRunServiceBridge`), `Clock` (`SystemClock`), and `@ApplicationScope` `CoroutineScope`.
 
 ### Room Persistence (`data/db/`)
 Canonical storage units: distances in meters (`Double`), elevations in meters (`Double`), durations in milliseconds (`Long`), timestamps in UTC epoch milliseconds (`Long`), speeds in m/s (`Float`/`Double`).
@@ -39,11 +40,11 @@ Canonical storage units: distances in meters (`Double`), elevations in meters (`
 All modules under `domain/` are 100% pure Kotlin with zero `android.*` or `androidx.*` imports, deterministic, `<1 ms`, and fail-closed on invalid/untrusted inputs:
 - `domain/gps/`:
   - `GeoMath`: Coordinate validation (`lat in -90..90`, `lon in -180..180`) and Haversine distance in meters.
-  - `GpsFilter`: Stateful GPS stream processor rejecting invalid coordinates, non-monotonic timestamps, `accuracy > 25m` (or `<= 0` / non-finite), and speed jumps `> 12.0 m/s`; suppresses stationary micro-jitter (`< max(3.0, accuracy * 0.5)`) while anchoring position; increments `segmentIndex` cleanly on `onPause()`/`onResume()` without teleport distance; computes weighted rolling pace over a 10–15s / 50–100m window.
-  - `ElevationSmoother`: Rolling median filter (`windowSize = 5`) + `3.0m` hysteresis threshold accumulating `elevationGainMeters` and `elevationLossMeters` while ignoring `null`/non-finite altitudes.
+  - `GpsFilter`: Stateful GPS stream processor rejecting invalid coordinates, non-monotonic timestamps, `accuracy > 25m` (or `<= 0` / non-finite), and speed jumps `> 12.0 m/s`; suppresses stationary micro-jitter (`< max(3.0, accuracy * 0.5)`) while anchoring position; increments `segmentIndex` cleanly on `onPause()`/`onResume()` without teleport distance; computes weighted rolling pace over a 10–15s / 50–100m window; supports `restoreFromPoints` for crash recovery.
+  - `ElevationSmoother`: Rolling median filter (`windowSize = 5`) + `3.0m` hysteresis threshold accumulating `elevationGainMeters` and `elevationLossMeters` while ignoring `null`/non-finite altitudes; supports `reset`/`restoreFromSamples`.
   - `PolylineEncoder`: Google Encoded Polyline Algorithm (`1e5` precision) encode/decode (fail-closed on corrupted strings) + iterative Douglas-Peucker simplification.
 - `domain/audio/`:
-  - `AudioCueScheduler`: Supports `DISTANCE` (every `N >= 1` meters with boundary timestamp interpolation and multi-interval GPS jump suppression), `TIME` (every `N >= 1` moving seconds with `movingTimeMs - N*1000` distance interpolation), `OFF`, and mid-run live settings resynchronization.
+  - `AudioCueScheduler`: Supports `DISTANCE` (every `N >= 1` meters with boundary timestamp interpolation and multi-interval GPS jump suppression), `TIME` (every `N >= 1` moving seconds with `movingTimeMs - N*1000` distance interpolation), `OFF`, mid-run live settings resynchronization, and `restore` on crash recovery.
   - `CuePhraseFormatter`: Pure TTS phrase generator respecting `DistanceUnit` (`KM`/`MILE`), singular/plural English grammar, all `cueSpeak*` toggles, and `RunEventType` event cues using `Locale.ROOT`.
 - `domain/metrics/`:
   - `SplitCalculator`: Interpolated `KM` (`1000.0m`) and `MILE` (`1609.344m`) splits excluding paused/auto-paused intervals with per-split elevation and GAP.
@@ -54,8 +55,20 @@ All modules under `domain/` are 100% pure Kotlin with zero `android.*` or `andro
 - `domain/training/`:
   - `RtssCalculator`: `IF = ngpSpeedMps / thresholdSpeedMps` and `rTSS = (movingTimeSec / 3600) * IF^2 * 100`.
   - `PmcCalculator`: Daily `CTL` (42d EMA), `ATL` (7d EMA), and `TSB = CTL_{t-1} - ATL_{t-1}` with multi-day rest gaps and same-day rTSS summation.
+- `domain/tracking/`:
+  - `RunSessionEngine`: Pure deterministic state machine (`IDLE`, `RECORDING`, `PAUSED`, `AUTO_PAUSED`, `FINISHED`) orchestrating `GpsFilter`, `ElevationSmoother`, `AudioCueScheduler`, sustained low-speed auto-pause (`5s`) & auto-resume, manual pause/resume, 1s `onTick` progression, live `updateSettings`, `restoreFromCrash` from persisted Room rows, and `finish` summary generation (`SplitCalculator`, `GapCalculator`, `PersonalRecordDetector`, `RtssCalculator`, `PolylineEncoder`).
+  - `RunFormatters`: Pure `Locale.ROOT` formatters for clock durations, distances, paces, elevation gain, audio cue summaries, and time-of-day default run titles.
 
-### UI Shell (`ui/`)
+### Foreground Service, GPS & Audio (`service/`)
+- `VoiceCueSpeaker.kt`: Wraps `TtsEngine` (`AndroidTtsEngine` over Android `TextToSpeech`) and `AudioFocusController` (`AndroidAudioFocusController` using `AudioFocusRequest` with `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`, `USAGE_ASSISTANCE_NAVIGATION_GUIDANCE`, `CONTENT_TYPE_SPEECH`). Abandons focus in `onDone`/`onError` guarded by monotonic `utteranceGen++` so stale callbacks never drop focus for a newer utterance; supports `isMuted`, `cueSpeechRate` (`0.75f..1.5f`), `speakTestCue`, and `shutdown`.
+- `RunTrackingController.kt`: Singleton coordinator sharing `StateFlow<LiveRunUiState>` between `RunTrackingService` and `RecordViewModel`. Uses monotonic `sessionGen++` and `Mutex` guards (`sessionMutex` / `flushMutex`) to prevent stale Room/GPS callbacks or concurrent flush/delete races; flushes buffered trackpoints and run state to Room every 5 seconds or 5 buffered points; detects new PRs and supports crash recovery (`Resume`, `Finish & Save`, `Discard`).
+- `RunTrackingService.kt`: `@AndroidEntryPoint` foreground service (`foregroundServiceType="location"`, `exported="false"`) collecting `LocationClient` (`FusedLocationProviderClient` with `PRIORITY_HIGH_ACCURACY`, `1500ms` interval, `2f` min distance), running a 1-second ticker, and maintaining the low-importance `run_tracking_channel` notification with live Duration, Distance, Pace (`km`/`mi`) and Pause/Resume `PendingIntent` actions.
+- `BatteryOptimizationHelper.kt`: Safely queries `PowerManager.isIgnoringBatteryOptimizations` and resolves/launches battery optimization settings with fallback intents.
+
+### UI Shell & Recorder (`ui/`)
 - `ui/theme/`: Material 3 light/dark `RunTrackerTheme` (`Color.kt`, `Type.kt`, `Theme.kt`).
-- `ui/navigation/`: 5-tab Material 3 `NavigationBar` + `NavHost` (`Home`, `Runs`, `Track`, `Trends`, `More`) with idempotent tab switching and state restoration.
-- `ui/screens/`: Clean placeholder screens for the 5 top-level destinations.
+- `ui/components/RouteMapCanvas.kt`: Offline interactive Compose `Canvas` route renderer (`RouteMapProjection`) with auto-fit bounds, start/current markers, grid backdrop, pan/zoom + recenter, and light/dark theme support.
+- `ui/record/`: `RecordScreen` & `RecordViewModel` covering Crash Recovery dialog, Pre-Run (permissions, battery optimization card, GPS lock badge, live map preview, tappable Audio Cue quick-picker dialog, Auto-Pause & Shoe controls, Start), Active Recording (high-contrast metrics, Auto-Paused/Paused badge, live polyline map, Mute/Unmute, Pause/Resume/Finish, `keepScreenOnWhileRecording`), and Post-Run Save (route preview, stats, New PRs banner, title/type/shoe/notes, atomic Save & Discard).
+- `ui/settings/`: `AudioCueSettingsScreen` & `AudioCueSettingsViewModel` providing master toggle, trigger mode selector (`Every N meters` / `Every N seconds` / `Off`), presets + validated integer custom input (`>= 1`), spoken-field checkboxes, speech rate slider (`0.75x–1.5x`), and live `"Test Cue"` preview via `VoiceCueSpeaker`.
+- `ui/navigation/`: 5-tab Material 3 `NavigationBar` + `NavHost` (`Home`, `Runs`, `Track`, `Trends`, `More`) plus `audio_cue_settings` route accessible from both `More` and `Track`.
+- `ui/screens/`: `MoreScreen` (linking to Audio Cue Settings) and clean placeholder screens for `Home`, `Runs`, and `Trends`.

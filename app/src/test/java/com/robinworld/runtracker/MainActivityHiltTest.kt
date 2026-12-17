@@ -40,19 +40,34 @@ class MainActivityHiltTest {
     @Inject
     lateinit var userSettingsRepository: UserSettingsRepository
 
+    @Inject
+    lateinit var runTrackingController: com.robinworld.runtracker.service.RunTrackingController
+
     @Before
     fun setUp() {
         hiltRule.inject()
     }
 
     @Test
-    fun `hilt graph wires repositories and MainActivity renders 5-tab navigation shell`() {
+    fun `hilt graph wires repositories and MainActivity renders 5-tab navigation shell and AudioCueSettings`() {
         assertNotNull(runRepository)
         assertNotNull(shoeRepository)
         assertNotNull(userSettingsRepository)
+        assertNotNull(runTrackingController)
 
         composeRule.onNodeWithTag(TopLevelDestination.HOME.screenTestTag).assertIsDisplayed()
+
+        // Track tab renders Hilt-wired RecordScreen
+        composeRule.onNodeWithTag(TopLevelDestination.TRACK.tabTestTag).performClick()
+        composeRule.onNodeWithTag(TopLevelDestination.TRACK.screenTestTag).assertIsDisplayed()
+        composeRule.onNodeWithTag("record_pre_run_view").assertIsDisplayed()
+
+        // More tab -> Audio Cue Settings -> Back
         composeRule.onNodeWithTag(TopLevelDestination.MORE.tabTestTag).performClick()
+        composeRule.onNodeWithTag(TopLevelDestination.MORE.screenTestTag).assertIsDisplayed()
+        composeRule.onNodeWithTag("more_audio_cues_item").performClick()
+        composeRule.onNodeWithTag("screen_audio_cue_settings").assertIsDisplayed()
+        composeRule.onNodeWithTag("audio_cue_back_btn").performClick()
         composeRule.onNodeWithTag(TopLevelDestination.MORE.screenTestTag).assertIsDisplayed()
     }
 }

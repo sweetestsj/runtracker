@@ -63,6 +63,43 @@ class AudioCueScheduler(
         addLast(TimeDistanceSample(0L, 0.0))
     }
 
+    fun restore(
+        distanceMeters: Double,
+        movingTimeMs: Long,
+        newSettings: UserSettings,
+    ) {
+        val clean = UserSettingsMapper.sanitize(newSettings)
+        settings = clean
+
+        val safeDist = if (distanceMeters.isFinite() && distanceMeters >= 0.0) distanceMeters else 0.0
+        val safeMovingMs = movingTimeMs.coerceAtLeast(0L)
+        latestDistanceMeters = safeDist
+        latestMovingTimeMs = safeMovingMs
+        prevDistanceMeters = safeDist
+        prevMovingTimeMs = safeMovingMs
+
+        val distInterval = clean.cueDistanceIntervalMeters.toDouble()
+        val completedDistBuckets = floor(safeDist / distInterval).toLong()
+        nextDistanceTriggerMeters = (completedDistBuckets + 1L) * distInterval
+        lastDistanceBoundaryMeters = completedDistBuckets * distInterval
+        lastDistanceBoundaryMovingTimeMs = if (safeDist > 0.0 && lastDistanceBoundaryMeters > 0.0) {
+            ((lastDistanceBoundaryMeters / safeDist) * safeMovingMs).roundToLong()
+        } else {
+            0L
+        }
+
+        val timeIntervalMs = clean.cueTimeIntervalSeconds * 1000L
+        val completedTimeBuckets = safeMovingMs / timeIntervalMs
+        nextTimeTriggerMovingTimeMs = (completedTimeBuckets + 1L) * timeIntervalMs
+
+        timeSamples.clear()
+        timeSamples.addLast(TimeDistanceSample(0L, 0.0))
+        if (safeMovingMs > 0L) {
+            timeSamples.addLast(TimeDistanceSample(safeMovingMs, safeDist))
+        }
+        trimOldTimeSamples(safeMovingMs)
+    }
+
     fun updateSettings(newSettings: UserSettings) {
         val old = settings
         val clean = UserSettingsMapper.sanitize(newSettings)
