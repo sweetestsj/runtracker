@@ -20,6 +20,16 @@ interface TrackPointDao {
     @Query("SELECT * FROM track_points WHERE runId = :runId ORDER BY sequenceIndex ASC")
     fun observeByRunId(runId: Long): Flow<List<TrackPointEntity>>
 
+    @Query(
+        """
+        SELECT tp.* FROM track_points tp
+        INNER JOIN runs r ON r.id = tp.runId
+        WHERE r.status = 'COMPLETED' AND r.startedAtMs >= :fromMs
+        ORDER BY tp.runId ASC, tp.sequenceIndex ASC
+        """,
+    )
+    fun observeCompletedTrackPointsSince(fromMs: Long): Flow<List<TrackPointEntity>>
+
     @Query("SELECT COUNT(*) FROM track_points WHERE runId = :runId")
     suspend fun countByRunId(runId: Long): Int
 

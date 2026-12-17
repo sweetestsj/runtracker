@@ -11,27 +11,16 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.robinworld.runtracker.ui.navigation.TopLevelDestination
-
-@Composable
-fun TrendsScreen(modifier: Modifier = Modifier) {
-    PlaceholderScreen(
-        title = "Trends",
-        subtitle = "Fitness, fatigue, form, and personal records.",
-        testTag = TopLevelDestination.TRENDS.screenTestTag,
-        modifier = modifier,
-    )
-}
 
 @Composable
 fun MoreScreen(
     onOpenAudioCueSettings: () -> Unit = {},
     onOpenGeneralSettings: () -> Unit = {},
+    onOpenShoes: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -92,9 +81,10 @@ fun MoreScreen(
             }
         }
         Card(
+            onClick = onOpenShoes,
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("more_shoes_placeholder_item"),
+                .testTag("more_shoes_item"),
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -103,10 +93,10 @@ fun MoreScreen(
                 Text(
                     text = "Shoes & Gear",
                     style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
-                    text = "Shoe rotation, default shoe, and retirement mileage (Milestone 5).",
+                    text = "Shoe rotation, mileage wear alerts, and retirement tracking",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -133,36 +123,5 @@ fun MoreScreen(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun PlaceholderScreen(
-    title: String,
-    subtitle: String,
-    testTag: String,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(24.dp)
-            .testTag(testTag),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.onBackground,
-            textAlign = TextAlign.Center,
-        )
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = 8.dp),
-        )
     }
 }

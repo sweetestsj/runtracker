@@ -4,6 +4,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.navigation.compose.rememberNavController
 import com.robinworld.runtracker.ui.theme.RunTrackerTheme
 import org.junit.Rule
@@ -42,7 +43,7 @@ class RunTrackerNavShellTest {
     }
 
     @Test
-    fun `More tab navigates to General Settings and Home empty CTA navigates to Track`() {
+    fun `More tab navigates to General Settings and Shoes and Home empty CTA navigates to Track`() {
         composeRule.setContent {
             RunTrackerTheme(dynamicColor = false) {
                 RunTrackerNavShell()
@@ -59,6 +60,13 @@ class RunTrackerNavShellTest {
         composeRule.onNodeWithTag("screen_general_settings").assertIsDisplayed()
         composeRule.onNodeWithTag(TopLevelDestination.MORE.tabTestTag).assertDoesNotExist()
         composeRule.onNodeWithTag("general_settings_back_btn").performClick()
+        composeRule.onNodeWithTag(TopLevelDestination.MORE.screenTestTag).assertIsDisplayed()
+
+        // More -> Shoes -> Back
+        composeRule.onNodeWithTag("more_shoes_item").performScrollTo().performClick()
+        composeRule.onNodeWithTag("screen_shoes").assertIsDisplayed()
+        composeRule.onNodeWithTag(TopLevelDestination.MORE.tabTestTag).assertDoesNotExist()
+        composeRule.onNodeWithTag("shoes_back_btn").performClick()
         composeRule.onNodeWithTag(TopLevelDestination.MORE.screenTestTag).assertIsDisplayed()
     }
 

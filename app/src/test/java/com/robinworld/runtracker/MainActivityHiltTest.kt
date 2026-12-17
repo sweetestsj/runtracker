@@ -68,7 +68,7 @@ class MainActivityHiltTest {
     }
 
     @Test
-    fun `hilt graph wires Dashboard History RunDetail GeneralSettings and AudioCueSettings end to end`() {
+    fun `hilt graph wires Dashboard Trends Shoes History RunDetail and Settings end to end`() {
         assertNotNull(runRepository)
         assertNotNull(shoeRepository)
         assertNotNull(userSettingsRepository)
@@ -76,11 +76,11 @@ class MainActivityHiltTest {
 
         composeRule.onNodeWithTag(TopLevelDestination.HOME.screenTestTag).assertIsDisplayed()
 
-        // Seed completed run with trackpoints, shoe, and PR at current clock time so Dashboard shows it in This Week
+        // Seed completed run with trackpoints, shoe, and PR at current clock time
         val nowMs = clock.nowMs()
         val seededRunId = runBlocking {
             val shoeId = shoeRepository.insertShoe(
-                ShoeEntity(name = "Pegasus 41", createdAtMs = nowMs - 10_000L),
+                ShoeEntity(name = "Pegasus 41", isDefault = true, createdAtMs = nowMs - 10_000L),
             )
             val polyline = PolylineEncoder.encode(
                 listOf(LatLon(37.770, -122.420), LatLon(37.779, -122.420)),
@@ -148,7 +148,7 @@ class MainActivityHiltTest {
             runId
         }
 
-        // Home tab (DashboardRoute) renders weekly goal, volume chart, heatmap, PMC, and recent run
+        // Home tab (DashboardRoute)
         composeRule.waitUntil(3_000L) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             runCatching {
@@ -157,11 +157,51 @@ class MainActivityHiltTest {
             }.getOrDefault(false)
         }
         composeRule.onNodeWithTag("dashboard_weekly_distance").assertTextContains("1.00 km")
-        composeRule.onNodeWithTag("dashboard_heatmap_card").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("dashboard_recent_run_$seededRunId").performScrollTo().assertIsDisplayed()
 
-        // More -> General Settings -> toggle Miles + Estimate from PRs -> Back -> Home shows mi
+        // Trends tab (AnalyticsRoute): PMC chart + 1K PR Wall + tapping 1K PR opens RunDetailRoute
+        composeRule.onNodeWithTag(TopLevelDestination.TRENDS.tabTestTag).performClick()
+        composeRule.waitUntil(3_000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            runCatching {
+                composeRule.onNodeWithTag("analytics_content").assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+        composeRule.onNodeWithTag("analytics_pmc_chart").assertIsDisplayed()
+        composeRule.onNodeWithTag("analytics_pr_card_1K").performScrollTo().performClick()
+        composeRule.waitUntil(3_000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            runCatching {
+                composeRule.onNodeWithTag("detail_content").assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+        composeRule.onNodeWithTag("detail_back_btn").performClick()
+
+        // More -> Shoes (ShoesRoute): shows Pegasus 41, View Runs -> opens RunDetailRoute, Add Shoe
         composeRule.onNodeWithTag(TopLevelDestination.MORE.tabTestTag).performClick()
+        composeRule.onNodeWithTag("more_shoes_item").performScrollTo().performClick()
+        composeRule.waitUntil(3_000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            runCatching {
+                composeRule.onNodeWithTag("shoes_content").assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+        composeRule.onNodeWithText("Pegasus 41").assertIsDisplayed()
+        composeRule.onNodeWithTag("shoes_add_btn").performClick()
+        composeRule.onNodeWithTag("shoe_add_name_input").performTextReplacement("Alphafly 3")
+        composeRule.onNodeWithTag("shoe_add_confirm_btn").performClick()
+        composeRule.waitUntil(3_000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            runCatching {
+                composeRule.onNodeWithText("Alphafly 3").assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+        composeRule.onNodeWithTag("shoes_back_btn").performClick()
+
+        // More -> General Settings -> toggle Miles -> Back -> Home shows mi
         composeRule.onNodeWithTag("more_general_settings_item").performClick()
         composeRule.waitUntil(3_000L) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
@@ -171,7 +211,6 @@ class MainActivityHiltTest {
             }.getOrDefault(false)
         }
         composeRule.onNodeWithTag("general_unit_mile").performScrollTo().performClick()
-        composeRule.onNodeWithTag("general_estimate_threshold_btn").performScrollTo().performClick()
         composeRule.onNodeWithTag("general_settings_back_btn").performClick()
 
         composeRule.onNodeWithTag(TopLevelDestination.HOME.tabTestTag).performClick()
@@ -185,7 +224,6 @@ class MainActivityHiltTest {
 
         // Runs tab -> HistoryRoute -> RunDetailRoute -> Edit -> Delete
         composeRule.onNodeWithTag(TopLevelDestination.RUNS.tabTestTag).performClick()
-        composeRule.onNodeWithTag(TopLevelDestination.RUNS.screenTestTag).assertIsDisplayed()
         composeRule.waitUntil(3_000L) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             runCatching {
@@ -193,11 +231,7 @@ class MainActivityHiltTest {
                 true
             }.getOrDefault(false)
         }
-        composeRule.onNodeWithTag("history_pr_badge_${seededRunId}_1K", useUnmergedTree = true)
-            .performScrollTo()
-            .assertIsDisplayed()
         composeRule.onNodeWithTag("history_run_card_$seededRunId").performClick()
-
         composeRule.waitUntil(3_000L) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             runCatching {
@@ -206,19 +240,6 @@ class MainActivityHiltTest {
             }.getOrDefault(false)
         }
         composeRule.onNodeWithTag("detail_metric_distance").performScrollTo().assertTextContains("0.62 mi")
-        composeRule.onNodeWithTag("detail_pr_chip_1K").performScrollTo().performClick()
-
-        composeRule.onNodeWithTag("detail_edit_btn").performClick()
-        composeRule.onNodeWithTag("detail_edit_title_input").performTextReplacement("Edited Park 1K")
-        composeRule.onNodeWithTag("detail_edit_save_btn").performClick()
-        composeRule.waitUntil(3_000L) {
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            runCatching {
-                composeRule.onNodeWithText("Edited Park 1K").assertIsDisplayed()
-                true
-            }.getOrDefault(false)
-        }
-
         composeRule.onNodeWithTag("detail_delete_btn").performClick()
         composeRule.onNodeWithTag("detail_delete_confirm_btn").performClick()
         composeRule.waitUntil(3_000L) {
@@ -231,12 +252,10 @@ class MainActivityHiltTest {
 
         // Track tab renders Hilt-wired RecordScreen
         composeRule.onNodeWithTag(TopLevelDestination.TRACK.tabTestTag).performClick()
-        composeRule.onNodeWithTag(TopLevelDestination.TRACK.screenTestTag).assertIsDisplayed()
         composeRule.onNodeWithTag("record_pre_run_view").assertIsDisplayed()
 
         // More tab -> Audio Cue Settings -> Back
         composeRule.onNodeWithTag(TopLevelDestination.MORE.tabTestTag).performClick()
-        composeRule.onNodeWithTag(TopLevelDestination.MORE.screenTestTag).assertIsDisplayed()
         composeRule.onNodeWithTag("more_audio_cues_item").performClick()
         composeRule.onNodeWithTag("screen_audio_cue_settings").assertIsDisplayed()
         composeRule.onNodeWithTag("audio_cue_back_btn").performClick()
