@@ -22,6 +22,12 @@ interface PersonalRecordDao {
 
     @Query(
         "SELECT * FROM personal_records " +
+            "ORDER BY targetDistanceMeters ASC, achievedAtMs ASC, id ASC",
+    )
+    fun observeAll(): Flow<List<PersonalRecordEntity>>
+
+    @Query(
+        "SELECT * FROM personal_records " +
             "WHERE distanceKey = :distanceKey AND isCurrentBest = 1 " +
             "ORDER BY durationMs ASC, achievedAtMs ASC, id ASC LIMIT 1",
     )

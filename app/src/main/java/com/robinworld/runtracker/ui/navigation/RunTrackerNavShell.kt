@@ -26,6 +26,11 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.robinworld.runtracker.data.prefs.UserSettings
 import com.robinworld.runtracker.data.prefs.UserSettingsLoadState
+import com.robinworld.runtracker.domain.analytics.TrainingLoadAnalytics
+import com.robinworld.runtracker.ui.analytics.AnalyticsCallbacks
+import com.robinworld.runtracker.ui.analytics.AnalyticsRoute
+import com.robinworld.runtracker.ui.analytics.AnalyticsScreen
+import com.robinworld.runtracker.ui.analytics.AnalyticsUiState
 import com.robinworld.runtracker.ui.dashboard.DashboardCallbacks
 import com.robinworld.runtracker.ui.dashboard.DashboardRoute
 import com.robinworld.runtracker.ui.dashboard.DashboardScreen
@@ -36,6 +41,10 @@ import com.robinworld.runtracker.ui.detail.RunDetailLoadState
 import com.robinworld.runtracker.ui.detail.RunDetailRoute
 import com.robinworld.runtracker.ui.detail.RunDetailScreen
 import com.robinworld.runtracker.ui.detail.RunDetailUiState
+import com.robinworld.runtracker.ui.gear.ShoesRoute
+import com.robinworld.runtracker.ui.gear.ShoesScreen
+import com.robinworld.runtracker.ui.gear.ShoesScreenCallbacks
+import com.robinworld.runtracker.ui.gear.ShoesUiState
 import com.robinworld.runtracker.ui.history.HistoryRoute
 import com.robinworld.runtracker.ui.history.HistoryScreen
 import com.robinworld.runtracker.ui.history.HistoryScreenCallbacks
@@ -45,7 +54,6 @@ import com.robinworld.runtracker.ui.record.RecordScreen
 import com.robinworld.runtracker.ui.record.RecordScreenCallbacks
 import com.robinworld.runtracker.ui.record.RecordUiState
 import com.robinworld.runtracker.ui.screens.MoreScreen
-import com.robinworld.runtracker.ui.screens.TrendsScreen
 import com.robinworld.runtracker.ui.settings.AudioCueSettingsCallbacks
 import com.robinworld.runtracker.ui.settings.AudioCueSettingsRoute
 import com.robinworld.runtracker.ui.settings.AudioCueSettingsScreen
@@ -58,6 +66,7 @@ import dagger.hilt.internal.GeneratedComponentManager
 
 const val AUDIO_CUE_SETTINGS_ROUTE = "audio_cue_settings"
 const val GENERAL_SETTINGS_ROUTE = "general_settings"
+const val SHOES_ROUTE = "shoes"
 const val RUN_DETAIL_ROUTE_BASE = "run_detail"
 const val RUN_DETAIL_ROUTE = "$RUN_DETAIL_ROUTE_BASE/{$RUN_DETAIL_ARG_ID}"
 
@@ -93,6 +102,12 @@ fun RunTrackerNavShell(
 
     val navigateToGeneralSettings = {
         navController.navigate(GENERAL_SETTINGS_ROUTE) {
+            launchSingleTop = true
+        }
+    }
+
+    val navigateToShoes = {
+        navController.navigate(SHOES_ROUTE) {
             launchSingleTop = true
         }
     }
@@ -190,13 +205,52 @@ fun RunTrackerNavShell(
                 }
             }
             composable(TopLevelDestination.TRENDS.route) {
-                TrendsScreen()
+                if (hasHilt) {
+                    AnalyticsRoute(
+                        onRunClick = navigateToRunDetail,
+                    )
+                } else {
+                    val defaults = UserSettings()
+                    AnalyticsScreen(
+                        uiState = AnalyticsUiState(
+                            settingsState = UserSettingsLoadState.Ready(defaults),
+                            snapshot = TrainingLoadAnalytics.compute(
+                                runs = emptyList(),
+                                personalRecords = emptyList(),
+                                thresholdPaceSecPerKm = defaults.thresholdPaceSecPerKm,
+                                todayEpochDay = 20_000L,
+                            ),
+                        ),
+                        callbacks = AnalyticsCallbacks(
+                            onRunClick = navigateToRunDetail,
+                        ),
+                    )
+                }
             }
             composable(TopLevelDestination.MORE.route) {
                 MoreScreen(
                     onOpenAudioCueSettings = navigateToAudioCueSettings,
                     onOpenGeneralSettings = navigateToGeneralSettings,
+                    onOpenShoes = navigateToShoes,
                 )
+            }
+            composable(SHOES_ROUTE) {
+                if (hasHilt) {
+                    ShoesRoute(
+                        onNavigateBack = { navController.popBackStack() },
+                        onRunClick = navigateToRunDetail,
+                    )
+                } else {
+                    ShoesScreen(
+                        uiState = ShoesUiState(
+                            settingsState = UserSettingsLoadState.Ready(UserSettings()),
+                        ),
+                        callbacks = ShoesScreenCallbacks(
+                            onRunClick = navigateToRunDetail,
+                        ),
+                        onNavigateBack = { navController.popBackStack() },
+                    )
+                }
             }
             composable(
                 route = RUN_DETAIL_ROUTE,
