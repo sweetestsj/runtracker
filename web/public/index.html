@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>RunTracker Companion &amp; APK Hub</title>
+    <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+    <div class="app-shell">
+        <header class="top-bar">
+            <div class="brand">
+                <div class="brand-badge" aria-hidden="true">RT</div>
+                <div>
+                    <h1>RunTracker Companion</h1>
+                    <p class="subtitle">Offline APK Hub &amp; Client-Side GPX / Backup Viewer</p>
+                </div>
+            </div>
+            <div class="header-controls">
+                <div class="unit-toggle" role="group" aria-label="Distance Unit">
+                    <button type="button" id="unit-km-btn" class="unit-btn is-active" data-unit="KM">km</button>
+                    <button type="button" id="unit-mile-btn" class="unit-btn" data-unit="MILE">mi</button>
+                </div>
+            </div>
+        </header>
+
+        <main class="main-grid">
+            <section class="card" aria-labelledby="apk-heading">
+                <div class="section-header">
+                    <div>
+                        <h2 id="apk-heading">Android APK Downloads</h2>
+                        <p class="section-note">Direct install builds from your local workspace.</p>
+                    </div>
+                    <button type="button" id="refresh-apks-btn" class="btn-secondary">Refresh</button>
+                </div>
+
+                <div id="apk-status" class="status-line" aria-live="polite">Checking built APKs...</div>
+                <div id="apk-list" class="apk-list"></div>
+                <div id="apk-empty" class="empty-box hidden">
+                    <p class="empty-title">No Android APKs built yet</p>
+                    <p class="empty-desc">Build an APK from your project root using Docker Compose or Gradle:</p>
+                    <pre class="code-block"><code>docker compose run --rm build-debug
+docker compose run --rm build-release</code></pre>
+                </div>
+            </section>
+
+            <section class="card" aria-labelledby="viewer-heading">
+                <div class="section-header">
+                    <div>
+                        <h2 id="viewer-heading">GPX 1.1 &amp; Backup Viewer</h2>
+                        <p class="section-note">100% processed locally in your browser — nothing is uploaded.</p>
+                    </div>
+                    <button type="button" id="clear-file-btn" class="btn-secondary hidden">Clear</button>
+                </div>
+
+                <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Select or drop a GPX or RunTracker backup.json file">
+                    <input
+                        type="file"
+                        id="file-input"
+                        class="file-input"
+                        accept=".gpx,.xml,.json,application/gpx+xml,application/json,text/xml"
+                    />
+                    <p class="dropzone-title">Drop a <code>.gpx</code> or <code>backup.json</code> file here</p>
+                    <p class="dropzone-sub">or click to browse from your device</p>
+                </div>
+
+                <div id="viewer-error" class="error-banner hidden" role="alert"></div>
+
+                <div id="viewer-output" class="viewer-output hidden">
+                    <div class="run-header">
+                        <div>
+                            <h3 id="summary-title" class="summary-title"></h3>
+                            <p id="summary-meta" class="summary-meta"></p>
+                        </div>
+                        <span id="summary-badge" class="pill-badge"></span>
+                    </div>
+
+                    <p id="summary-notes" class="summary-notes hidden"></p>
+
+                    <div id="metrics-grid" class="metrics-grid"></div>
+
+                    <div id="route-card" class="route-card hidden">
+                        <div class="route-card-header">
+                            <span id="route-label" class="route-label">Route Preview</span>
+                            <span id="route-legend" class="route-legend">Start ● · Finish ●</span>
+                        </div>
+                        <svg id="route-svg" class="route-svg" viewBox="0 0 320 160" role="img" aria-label="Run route preview"></svg>
+                    </div>
+
+                    <div id="backup-runs-section" class="backup-runs-section hidden">
+                        <h4 class="runs-list-title">Recent Runs in Backup</h4>
+                        <div id="backup-runs-list" class="backup-runs-list"></div>
+                    </div>
+                </div>
+            </section>
+        </main>
+
+        <footer class="footer">
+            <span>RunTracker Offline-First Android &amp; Companion Portal</span>
+            <span id="server-path-badge" class="mono-muted"></span>
+        </footer>
+    </div>
+
+    <script type="module" src="./app.js"></script>
+</body>
+</html>

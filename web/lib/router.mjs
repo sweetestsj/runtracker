@@ -1,0 +1,125 @@
+const SAFE_APK_FILENAME_RE = /^[a-zA-Z0-9._-]+\.apk$/;
+const SAFE_BASE_SEGMENT_RE = /^[a-zA-Z0-9/_-]+$/;
+
+export function normalizeBasePath(rawBasePath) {
+    if (typeof rawBasePath !== 'string') return '/runtracker';
+    const trimmed = rawBasePath.trim();
+    if (trimmed === '' || trimmed === '/') {
+        return trimmed === '/' ? '' : '/runtracker';
+    }
+    if (
+        trimmed.includes('..') ||
+        trimmed.includes('\\') ||
+        trimmed.includes('\0') ||
+        trimmed.includes('?') ||
+        trimmed.includes('#')
+    ) {
+        return '/runtracker';
+    }
+    const withLeading = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+    const collapsed = withLeading.replace(/\/+/g, '/');
+    const stripped = collapsed.length > 1 ? collapsed.replace(/\/+$/, '') : collapsed;
+    if (stripped === '/') return '';
+    if (!SAFE_BASE_SEGMENT_RE.test(stripped)) return '/runtracker';
+    return stripped;
+}
+
+const STATIC_ASSETS = new Map([
+    ['/', { file: 'index.html', contentType: 'text/html; charset=utf-8' }],
+    ['/index.html', { file: 'index.html', contentType: 'text/html; charset=utf-8' }],
+    ['/app.js', { file: 'app.js', contentType: 'application/javascript; charset=utf-8' }],
+    ['/styles.css', { file: 'styles.css', contentType: 'text/css; charset=utf-8' }],
+    ['/lib/gpxSummary.mjs', { file: 'lib/gpxSummary.mjs', contentType: 'application/javascript; charset=utf-8' }],
+]);
+
+function hasUnsafePathChars(raw) {
+    if (raw.includes('\0') || raw.includes('\\') || raw.includes('..')) {
+        return true;
+    }
+    if (/%2e/i.test(raw) || /%2f/i.test(raw) || /%5c/i.test(raw) || /%00/i.test(raw)) {
+        return true;
+    }
+    return false;
+}
+
+export function isSafeApkId(id) {
+    if (typeof id !== 'string' || id.length === 0 || id.length > 128) return false;
+    if (id.includes('..') || id.includes('/') || id.includes('\\') || id.includes('\0')) return false;
+    if (id === 'debug' || id === 'release') return true;
+    if (id.startsWith('.')) return false;
+    return SAFE_APK_FILENAME_RE.test(id);
+}
+
+export function resolveRoute(rawUrl, basePath = '/runtracker') {
+    if (typeof rawUrl !== 'string' || rawUrl.length === 0 || rawUrl.length > 2048) {
+        return { kind: 'not_found' };
+    }
+
+    const qIdx = rawUrl.indexOf('?');
+    const hIdx = rawUrl.indexOf('#');
+    const cutIdx =
+        qIdx >= 0 && hIdx >= 0 ? Math.min(qIdx, hIdx) : qIdx >= 0 ? qIdx : hIdx >= 0 ? hIdx : rawUrl.length;
+    const rawPathname = rawUrl.slice(0, cutIdx);
+    if (!rawPathname.startsWith('/')) {
+        return { kind: 'not_found' };
+    }
+
+    if (hasUnsafePathChars(rawPathname)) {
+        return { kind: 'not_found' };
+    }
+
+    let decodedPathname;
+    try {
+        decodedPathname = decodeURIComponent(rawPathname);
+    } catch {
+        return { kind: 'not_found' };
+    }
+
+    if (hasUnsafePathChars(decodedPathname)) {
+        return { kind: 'not_found' };
+    }
+
+    const normBase = normalizeBasePath(basePath);
+
+    if (normBase !== '' && decodedPathname === normBase) {
+        return {
+            kind: 'redirect',
+            status: 308,
+            location: `${normBase}/`,
+        };
+    }
+
+    let subPath;
+    if (normBase !== '' && decodedPathname.startsWith(`${normBase}/`)) {
+        subPath = decodedPathname.slice(normBase.length);
+    } else {
+        subPath = decodedPathname;
+    }
+
+    if (subPath === '/healthz') {
+        return { kind: 'healthz' };
+    }
+
+    if (subPath === '/api/apks') {
+        return { kind: 'api_apks' };
+    }
+
+    if (subPath.startsWith('/apk/')) {
+        const id = subPath.slice('/apk/'.length);
+        if (!isSafeApkId(id)) {
+            return { kind: 'not_found' };
+        }
+        return { kind: 'apk', id };
+    }
+
+    const asset = STATIC_ASSETS.get(subPath);
+    if (asset) {
+        return {
+            kind: 'asset',
+            file: asset.file,
+            contentType: asset.contentType,
+        };
+    }
+
+    return { kind: 'not_found' };
+}
