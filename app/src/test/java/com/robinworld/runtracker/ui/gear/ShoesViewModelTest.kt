@@ -134,7 +134,13 @@ class ShoesViewModelTest {
             var successCalls = 0
             vm.addShoe("Pegasus 41", "Nike", "550", "650", setAsDefault = true) { successCalls++ }
             vm.addShoe("Pegasus 41", "Nike", "550", "650", setAsDefault = true) { successCalls++ }
-            awaitOnMain { vm.uiState.value.activeShoes.size == 1 && successCalls == 1 }
+            awaitOnMain {
+                !vm.uiState.value.isMutating &&
+                    vm.uiState.value.activeShoes.isNotEmpty() &&
+                    successCalls >= 1
+            }
+            assertEquals("activeShoes=${vm.uiState.value.activeShoes.size}, successCalls=$successCalls", 1, vm.uiState.value.activeShoes.size)
+            assertEquals(1, successCalls)
 
             val pegId = vm.uiState.value.activeShoes.single().shoe.id
             assertEquals(ShoeWearWarning.APPROACHING_RETIREMENT, vm.uiState.value.activeShoes.single().warningLevel)
@@ -198,6 +204,21 @@ class ShoesViewModelTest {
 
             vm.toggleRetireShoe(speedId, retire = false)
             awaitOnMain { vm.uiState.value.activeShoes.size == 2 && vm.uiState.value.retiredShoes.isEmpty() }
+            // Unretired shoe must stay non-default (does NOT auto-repromote!)
+            assertFalse(vm.uiState.value.activeShoes.first { it.shoe.id == speedId }.shoe.isDefault)
+
+            // Retiring or deleting a shoe while View Runs modal is open stays consistent without crashing
+            vm.openRunsForShoe(pegId)
+            awaitOnMain { vm.uiState.value.selectedShoeForRuns?.shoe?.id == pegId }
+            vm.toggleRetireShoe(pegId, retire = true)
+            awaitOnMain { vm.uiState.value.selectedShoeForRuns?.shoe?.isRetired == true }
+            assertEquals(listOf(run1), vm.uiState.value.runsForSelectedShoe.map { it.id })
+
+            shoeRepository.deleteShoeById(pegId)
+            awaitOnMain {
+                vm.uiState.value.selectedShoeForRuns == null &&
+                    vm.uiState.value.runsForSelectedShoe.isEmpty()
+            }
         } finally {
             collector.cancel()
             collectScope.cancel()

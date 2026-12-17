@@ -126,4 +126,86 @@ class TrainingLoadAnalyticsTest {
         assertNull(tenK.currentBest)
         assertTrue(tenK.history.isEmpty())
     }
+
+    @Test
+    fun `edge cases over-365d warmup single-run PMC stationary trackpoint fallback invalid threshold PR ties and orphan future achievedAtMs`() {
+        val today = LocalDate.of(2025, 6, 15)
+
+        // 1-run PMC on today -> 1 point with hasData = true
+        val oneRunSnap = TrainingLoadAnalytics.compute(
+            runs = listOf(TrainingLoadRunInput(1L, epochMs(today), 5_000.0, 1_500_000L, avgPaceSecPerKm = 300.0, rtss = 50.0)),
+            personalRecords = emptyList(),
+            thresholdPaceSecPerKm = 300.0,
+            todayEpochDay = today.toEpochDay(),
+            pmcRange = PmcRange.D30,
+        )
+        assertEquals(1, oneRunSnap.pmcPoints.size)
+        assertTrue(oneRunSnap.pmcSummary.hasData)
+
+        // > 365d warmup (400 days ago + today): Y1 slices to 365 days while keeping prior EMA warmup
+        val longHistorySnap = TrainingLoadAnalytics.compute(
+            runs = listOf(
+                TrainingLoadRunInput(1L, epochMs(today.minusDays(399)), 10_000.0, 3_000_000L, avgPaceSecPerKm = 300.0, rtss = 200.0),
+                TrainingLoadRunInput(2L, epochMs(today), 10_000.0, 3_000_000L, avgPaceSecPerKm = 300.0, rtss = 80.0),
+            ),
+            personalRecords = emptyList(),
+            thresholdPaceSecPerKm = 300.0,
+            todayEpochDay = today.toEpochDay(),
+            pmcRange = PmcRange.Y1,
+        )
+        assertEquals(365, longHistorySnap.pmcPoints.size)
+        assertEquals(today.minusDays(364).toEpochDay(), longHistorySnap.pmcPoints.first().epochDay)
+        assertTrue(longHistorySnap.pmcSummary.ctl > 0.0)
+
+        // isMoving = false trackpoints fall back cleanly to run summary avgPaceSecPerKm; invalid threshold falls back to 300.0
+        val runMs = epochMs(today.minusDays(1))
+        val nonMovingTrack = listOf(
+            FilteredTrackPoint(0, 0, runMs, 37.77, -122.42, 10.0, 4f, 0f, 0.0, 0L, 0L, false, null),
+            FilteredTrackPoint(1, 0, runMs + 10_000L, 37.77, -122.42, 10.0, 4f, 0f, 0.0, 0L, 0L, false, null),
+        )
+        listOf(0.0, -250.0, Double.NaN, Double.POSITIVE_INFINITY).forEach { badThreshold ->
+            val fallbackSnap = TrainingLoadAnalytics.compute(
+                runs = listOf(
+                    TrainingLoadRunInput(
+                        id = 5L,
+                        startedAtMs = runMs,
+                        distanceMeters = 5_000.0,
+                        movingTimeMs = 1_500_000L,
+                        avgPaceSecPerKm = 300.0, // vs default 300.0 -> speed ratio 1.0 -> Z4_THRESHOLD
+                        rtss = 50.0,
+                        trackPoints = nonMovingTrack,
+                    ),
+                ),
+                personalRecords = emptyList(),
+                thresholdPaceSecPerKm = badThreshold,
+                todayEpochDay = today.toEpochDay(),
+            )
+            val week = fallbackSnap.weeklyPaceZones.last()
+            assertEquals(1_500_000L, week.totalMovingMs)
+            assertEquals(100, week.slices.first { it.zone == PaceZone.Z4_THRESHOLD }.percentage)
+            assertEquals(1.0f, week.slices.sumOf { it.fraction.toDouble() }.toFloat(), 1e-4f)
+        }
+
+        // Duplicate isCurrentBest = true PR ties & orphan future achievedAtMs PR (with runs = emptyList())
+        val duplicateBestSnap = TrainingLoadAnalytics.compute(
+            runs = emptyList(),
+            personalRecords = listOf(
+                PrWallInput(1L, "5K", 10L, 1_300_000L, epochMs(today.minusDays(10)), isCurrentBest = true),
+                PrWallInput(2L, "5K", 11L, 1_200_000L, epochMs(today.minusDays(5)), isCurrentBest = true),
+                PrWallInput(3L, "5K", 12L, 1_200_000L, epochMs(today.minusDays(3)), isCurrentBest = true),
+                // Future achievedAtMs without matching run MUST be excluded!
+                PrWallInput(4L, "5K", 99L, 900_000L, epochMs(today.plusDays(1)), isCurrentBest = true),
+            ),
+            thresholdPaceSecPerKm = 300.0,
+            todayEpochDay = today.toEpochDay(),
+        )
+        val fiveK = duplicateBestSnap.prWall.first { it.distance == PersonalRecordDistance.DIST_5K }
+        assertEquals(3, fiveK.history.size)
+        assertEquals(1, fiveK.history.count { it.isCurrentBest })
+        // Tie-breaker between id=2 (day-5, 1200s) and id=3 (day-3, 1200s) picks earlier achievedAtMs (id=2)
+        assertEquals(2L, fiveK.currentBest!!.id)
+        assertTrue(fiveK.history.first { it.id == 2L }.isCurrentBest)
+        assertFalse(fiveK.history.first { it.id == 1L }.isCurrentBest)
+        assertFalse(fiveK.history.first { it.id == 3L }.isCurrentBest)
+    }
 }

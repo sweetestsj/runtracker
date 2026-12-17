@@ -64,4 +64,35 @@ class ShoeStatsCalculatorTest {
         assertEquals(0, invalidMax.wearPercent)
         assertEquals(ShoeWearWarning.NONE, invalidMax.warningLevel)
     }
+
+    @Test
+    fun `exact 80 and 100 percent boundaries PAUSED exclusion negative Infinity distances NaN max and negative zero initial`() {
+        val shoes = listOf(
+            ShoeInput(1L, "Exact 80", initialDistanceMeters = -0.0, maxDistanceMeters = 100_000.0, createdAtMs = 10L),
+            ShoeInput(2L, "Exact 100", initialDistanceMeters = 0.0, maxDistanceMeters = 100_000.0, createdAtMs = 20L),
+            ShoeInput(3L, "NaN Max", initialDistanceMeters = 10_000.0, maxDistanceMeters = Double.NaN, createdAtMs = 30L),
+        )
+        val runs = listOf(
+            ShoeRunInput(1L, 1L, isCompleted = true, distanceMeters = 80_000.0), // exact 80.0% -> APPROACHING_RETIREMENT
+            ShoeRunInput(2L, 1L, isCompleted = false, distanceMeters = 30_000.0), // PAUSED/IN_PROGRESS excluded
+            ShoeRunInput(3L, 1L, isCompleted = true, distanceMeters = -500.0), // negative excluded
+            ShoeRunInput(4L, 1L, isCompleted = true, distanceMeters = Double.POSITIVE_INFINITY), // Infinity excluded
+            ShoeRunInput(5L, 2L, isCompleted = true, distanceMeters = 100_000.0), // exact 100.0% -> RETIRE_RECOMMENDED
+        )
+
+        val portfolio = ShoeStatsCalculator.computePortfolio(shoes, runs)
+        val exact80 = portfolio.activeShoes.first { it.shoe.id == 1L }
+        assertEquals(80_000.0, exact80.totalDistanceMeters, 0.001)
+        assertEquals(0.80f, exact80.wearProgressFraction, 0.0001f)
+        assertEquals(ShoeWearWarning.APPROACHING_RETIREMENT, exact80.warningLevel)
+
+        val exact100 = portfolio.activeShoes.first { it.shoe.id == 2L }
+        assertEquals(1.0f, exact100.wearProgressFraction, 0.0001f)
+        assertEquals(ShoeWearWarning.RETIRE_RECOMMENDED, exact100.warningLevel)
+
+        val nanMax = portfolio.activeShoes.first { it.shoe.id == 3L }
+        assertEquals(0f, nanMax.wearProgressFraction, 0.0001f)
+        assertEquals(0, nanMax.wearPercent)
+        assertEquals(ShoeWearWarning.NONE, nanMax.warningLevel)
+    }
 }

@@ -227,4 +227,102 @@ class AnalyticsViewModelTest {
             store.clear()
         }
     }
+
+    @Test
+    fun `negative and positive UTC offsets near 8-week lookback boundary preserve trackpoints and future filtering`() = runBlocking {
+        // Test UTC-10 and UTC+12 at the 8-week Monday boundary (2025-02-17 for today = 2025-04-09)
+        val monday8WeeksAgo = LocalDate.of(2025, 2, 17)
+        val utcMinus10 = ZoneOffset.ofHours(-10)
+        val utcPlus12 = ZoneOffset.ofHours(12)
+
+        // Run starting 00:30 local UTC-10 on 2025-02-17 (which is 10:30 UTC)
+        val minus10RunMs = monday8WeeksAgo.atTime(0, 30).toInstant(utcMinus10).toEpochMilli()
+        val minus10RunId = runRepository.insertRun(
+            RunEntity(
+                status = RunStatus.COMPLETED,
+                title = "UTC-10 Boundary",
+                startedAtMs = minus10RunMs,
+                movingTimeMs = 600_000L,
+                distanceMeters = 2_400.0,
+                avgPaceSecPerKm = 250.0,
+                rtss = 30.0,
+            ),
+        )
+        runRepository.insertTrackPoints(
+            listOf(
+                TrackPointEntity(runId = minus10RunId, sequenceIndex = 0, segmentIndex = 0, timestampMs = minus10RunMs, latitude = 37.77, longitude = -122.42, speedMps = 4.0f, cumulativeDistanceMeters = 0.0, isMoving = true),
+                TrackPointEntity(runId = minus10RunId, sequenceIndex = 1, segmentIndex = 0, timestampMs = minus10RunMs + 600_000L, latitude = 37.78, longitude = -122.41, speedMps = 4.0f, cumulativeDistanceMeters = 2_400.0, isMoving = true),
+            ),
+        )
+
+        // Run starting 01:00 local UTC+12 on 2025-02-17 (which is 2025-02-16 13:00 UTC)
+        val plus12RunMs = monday8WeeksAgo.atTime(1, 0).toInstant(utcPlus12).toEpochMilli()
+        val plus12RunId = runRepository.insertRun(
+            RunEntity(
+                status = RunStatus.COMPLETED,
+                title = "UTC+12 Boundary",
+                startedAtMs = plus12RunMs,
+                movingTimeMs = 300_000L,
+                distanceMeters = 810.0,
+                avgPaceSecPerKm = 370.0,
+                rtss = 12.0,
+            ),
+        )
+        runRepository.insertTrackPoints(
+            listOf(
+                TrackPointEntity(runId = plus12RunId, sequenceIndex = 0, segmentIndex = 0, timestampMs = plus12RunMs, latitude = 37.77, longitude = -122.42, speedMps = 2.7f, cumulativeDistanceMeters = 0.0, isMoving = true),
+                TrackPointEntity(runId = plus12RunId, sequenceIndex = 1, segmentIndex = 0, timestampMs = plus12RunMs + 300_000L, latitude = 37.78, longitude = -122.41, speedMps = 2.7f, cumulativeDistanceMeters = 810.0, isMoving = true),
+            ),
+        )
+
+        // Verify in UTC-10 (plus12RunMs at 2025-02-16 13:00 UTC is 2025-02-16 03:00 UTC-10 -> prior week, outside 8w!)
+        val storeMinus10 = ViewModelStore()
+        val vmMinus10 = ViewModelProvider(
+            storeMinus10,
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                    AnalyticsViewModel(analyticsRepository, userSettingsRepository, fixedClock, utcMinus10) as T
+            },
+        )[AnalyticsViewModel::class.java]
+        val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val job1 = scope1.launch { vmMinus10.uiState.collect {} }
+
+        // Verify in UTC+12 (both runs fall into 2025-02-17 week 0!)
+        val storePlus12 = ViewModelStore()
+        val vmPlus12 = ViewModelProvider(
+            storePlus12,
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                    AnalyticsViewModel(analyticsRepository, userSettingsRepository, fixedClock, utcPlus12) as T
+            },
+        )[AnalyticsViewModel::class.java]
+        val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val job2 = scope2.launch { vmPlus12.uiState.collect {} }
+
+        try {
+            awaitOnMain {
+                vmMinus10.uiState.value.snapshot != null && vmPlus12.uiState.value.snapshot != null
+            }
+            val snapMinus10 = vmMinus10.uiState.value.snapshot!!
+            val snapPlus12 = vmPlus12.uiState.value.snapshot!!
+
+            // In UTC-10, only minus10RunId (600_000ms in Z5) sits in week 0 (oldest 8-week bucket)
+            assertEquals(600_000L, snapMinus10.weeklyPaceZones.first().totalMovingMs)
+            assertEquals(100, snapMinus10.weeklyPaceZones.first().slices.first { it.zone == PaceZone.Z5_INTERVAL }.percentage)
+
+            // In UTC+12, BOTH minus10RunId (600_000ms Z5) and plus12RunId (300_000ms Z2) sit in week 0 (total 900_000ms)
+            assertEquals(900_000L, snapPlus12.weeklyPaceZones.first().totalMovingMs)
+            assertEquals(600_000L, snapPlus12.weeklyPaceZones.first().slices.first { it.zone == PaceZone.Z5_INTERVAL }.durationMs)
+            assertEquals(300_000L, snapPlus12.weeklyPaceZones.first().slices.first { it.zone == PaceZone.Z2_EASY }.durationMs)
+        } finally {
+            job1.cancel()
+            job2.cancel()
+            scope1.cancel()
+            scope2.cancel()
+            storeMinus10.clear()
+            storePlus12.clear()
+        }
+    }
 }

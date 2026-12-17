@@ -105,13 +105,20 @@ object AddShoeValidator {
             DistanceUnit.MILE -> GeoMath.METERS_PER_MILE
         }
 
+        val rawInitialMeters = if (initialErr == null && initialParsed != null) {
+            initialParsed * factor
+        } else {
+            0.0
+        }
+        val normalizedInitialMeters = if (rawInitialMeters == 0.0) 0.0 else rawInitialMeters
+
         return AddShoeValidationResult(
             nameError = nameErr,
             initialDistanceError = initialErr,
             maxDistanceError = maxErr,
             cleanName = cleanName,
             cleanBrand = cleanBrand,
-            initialMeters = if (initialErr == null && initialParsed != null) initialParsed * factor else 0.0,
+            initialMeters = normalizedInitialMeters,
             maxMeters = if (maxErr == null && maxParsed != null) maxParsed * factor else ShoeEntity.DEFAULT_MAX_DISTANCE_METERS,
         )
     }

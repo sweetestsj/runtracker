@@ -130,6 +130,8 @@ object TrainingLoadAnalytics {
         val prWall = buildPrWall(
             records = personalRecords,
             futureRunIds = futureRunIds,
+            todayEpochDay = safeTodayEpochDay,
+            safeOffset = safeOffset,
         )
 
         return TrainingLoadSnapshot(
@@ -351,6 +353,8 @@ object TrainingLoadAnalytics {
     private fun buildPrWall(
         records: List<PrWallInput>,
         futureRunIds: Set<Long>,
+        todayEpochDay: Long,
+        safeOffset: ZoneOffset,
     ): List<PrWallItem> {
         val grouped = HashMap<PersonalRecordDistance, MutableList<PrWallEntry>>()
 
@@ -359,6 +363,12 @@ object TrainingLoadAnalytics {
             if (record.runId in futureRunIds) continue
             val prDist = PersonalRecordDistance.fromKey(record.distanceKey) ?: continue
             val safeAchievedMs = record.achievedAtMs.coerceIn(MIN_EPOCH_MS, MAX_EPOCH_MS)
+            val achievedDay = Instant.ofEpochMilli(safeAchievedMs)
+                .atOffset(safeOffset)
+                .toLocalDate()
+                .toEpochDay()
+            if (achievedDay > todayEpochDay) continue
+
             val pace = UnitFormatter.computeSplitPaceSecPerKm(
                 distanceMeters = prDist.targetDistanceMeters,
                 durationMs = record.durationMs,
@@ -383,24 +393,26 @@ object TrainingLoadAnalytics {
                     .thenBy { it.durationMs }
                     .thenBy { it.id },
             )
-            val currentBest = rawEntries
-                .filter { it.isCurrentBest }
-                .minWithOrNull(
-                    compareBy<PrWallEntry> { it.durationMs }
-                        .thenBy { it.achievedAtMs }
-                        .thenBy { it.id },
-                )
-                ?: rawEntries.minWithOrNull(
-                    compareBy<PrWallEntry> { it.durationMs }
-                        .thenBy { it.achievedAtMs }
-                        .thenBy { it.id },
-                )
+            val bestComparator = Comparator<Int> { a, b ->
+                val ea = chronologicalHistory[a]
+                val eb = chronologicalHistory[b]
+                compareValuesBy(ea, eb, { it.durationMs }, { it.achievedAtMs }, { it.id })
+            }
+            val bestIdx = chronologicalHistory.indices
+                .filter { chronologicalHistory[it].isCurrentBest }
+                .minWithOrNull(bestComparator)
+                ?: chronologicalHistory.indices.minWithOrNull(bestComparator)
+
+            val normalizedHistory = chronologicalHistory.mapIndexed { idx, entry ->
+                entry.copy(isCurrentBest = idx == bestIdx)
+            }
+            val currentBest = bestIdx?.let { normalizedHistory[it] }
 
             PrWallItem(
                 distance = dist,
                 displayLabel = formatPrWallLabel(dist),
                 currentBest = currentBest,
-                history = chronologicalHistory,
+                history = normalizedHistory,
             )
         }
     }

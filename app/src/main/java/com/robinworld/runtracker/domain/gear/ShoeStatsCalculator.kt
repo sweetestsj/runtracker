@@ -69,7 +69,7 @@ object ShoeStatsCalculator {
         val retired = ArrayList<ShoeStats>()
 
         for (shoe in shoes) {
-            val safeInitial = if (shoe.initialDistanceMeters.isFinite() && shoe.initialDistanceMeters >= 0.0) {
+            val safeInitial = if (shoe.initialDistanceMeters.isFinite() && shoe.initialDistanceMeters > 0.0) {
                 shoe.initialDistanceMeters
             } else {
                 0.0
