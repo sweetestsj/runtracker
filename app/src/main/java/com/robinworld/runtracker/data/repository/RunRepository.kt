@@ -66,6 +66,24 @@ class RunRepository @Inject constructor(
     suspend fun insertTrackPoints(points: List<TrackPointEntity>): List<Long> =
         trackPointDao.insertAll(points)
 
+    suspend fun flushActiveRunBatch(
+        run: RunEntity,
+        trackPoints: List<TrackPointEntity>,
+    ) {
+        require(run.id > 0L) { "run.id must be positive" }
+        val normalizedPoints = if (trackPoints.isEmpty()) {
+            emptyList()
+        } else {
+            trackPoints.map { it.copy(runId = run.id) }
+        }
+        database.withTransaction {
+            if (normalizedPoints.isNotEmpty()) {
+                trackPointDao.insertAll(normalizedPoints)
+            }
+            runDao.update(run)
+        }
+    }
+
     suspend fun getTrackPoints(runId: Long): List<TrackPointEntity> =
         trackPointDao.getByRunId(runId)
 

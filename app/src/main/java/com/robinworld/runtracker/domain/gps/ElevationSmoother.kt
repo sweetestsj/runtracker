@@ -57,6 +57,22 @@ class ElevationSmoother(
         return snapshot()
     }
 
+    fun reset() {
+        rawWindow.clear()
+        anchorAltitudeMeters = null
+        lastSmoothedAltitudeMeters = null
+        totalGainMeters = 0.0
+        totalLossMeters = 0.0
+    }
+
+    fun restoreFromSamples(altitudes: List<Double?>): ElevationSnapshot {
+        reset()
+        for (alt in altitudes) {
+            addSample(alt)
+        }
+        return snapshot()
+    }
+
     fun snapshot(): ElevationSnapshot = ElevationSnapshot(
         smoothedAltitudeMeters = lastSmoothedAltitudeMeters,
         elevationGainMeters = totalGainMeters,

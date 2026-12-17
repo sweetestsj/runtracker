@@ -56,11 +56,50 @@ class AudioCueScheduler(
     private var lastDistanceBoundaryMeters: Double = 0.0
     private var lastDistanceBoundaryMovingTimeMs: Long = 0L
 
-    private var nextTimeTriggerMovingTimeMs: Long =
+    private var nextTimeTriggerMovingTimeMs: Long? =
         settings.cueTimeIntervalSeconds * 1000L
 
     private val timeSamples = ArrayDeque<TimeDistanceSample>().apply {
         addLast(TimeDistanceSample(0L, 0.0))
+    }
+
+    fun restore(
+        distanceMeters: Double,
+        movingTimeMs: Long,
+        newSettings: UserSettings,
+    ) {
+        val clean = UserSettingsMapper.sanitize(newSettings)
+        settings = clean
+
+        val safeDist = if (distanceMeters.isFinite() && distanceMeters >= 0.0) distanceMeters else 0.0
+        val safeMovingMs = movingTimeMs.coerceAtLeast(0L)
+        latestDistanceMeters = safeDist
+        latestMovingTimeMs = safeMovingMs
+        prevDistanceMeters = safeDist
+        prevMovingTimeMs = safeMovingMs
+
+        val distInterval = clean.cueDistanceIntervalMeters.toDouble()
+        val completedDistBuckets = floor(safeDist / distInterval)
+        nextDistanceTriggerMeters = computeNextDistanceTrigger(safeDist, distInterval)
+        val rawBoundaryMeters = completedDistBuckets * distInterval
+        lastDistanceBoundaryMeters = if (rawBoundaryMeters.isFinite()) rawBoundaryMeters else safeDist
+        lastDistanceBoundaryMovingTimeMs = if (safeDist > 0.0 && lastDistanceBoundaryMeters > 0.0) {
+            ((lastDistanceBoundaryMeters / safeDist) * safeMovingMs)
+                .roundToLong()
+                .coerceIn(0L, safeMovingMs)
+        } else {
+            0L
+        }
+
+        val timeIntervalMs = clean.cueTimeIntervalSeconds * 1000L
+        nextTimeTriggerMovingTimeMs = computeNextTimeTrigger(safeMovingMs, timeIntervalMs)
+
+        timeSamples.clear()
+        timeSamples.addLast(TimeDistanceSample(0L, 0.0))
+        if (safeMovingMs > 0L) {
+            timeSamples.addLast(TimeDistanceSample(safeMovingMs, safeDist))
+        }
+        trimOldTimeSamples(safeMovingMs)
     }
 
     fun updateSettings(newSettings: UserSettings) {
@@ -77,8 +116,7 @@ class AudioCueScheduler(
 
         if (reenabled || switchedToDistance || distanceIntervalChanged) {
             val interval = clean.cueDistanceIntervalMeters.toDouble()
-            val completedBuckets = floor(latestDistanceMeters / interval).toLong()
-            nextDistanceTriggerMeters = (completedBuckets + 1L) * interval
+            nextDistanceTriggerMeters = computeNextDistanceTrigger(latestDistanceMeters, interval)
             lastDistanceBoundaryMeters = latestDistanceMeters
             lastDistanceBoundaryMovingTimeMs = latestMovingTimeMs
         }
@@ -91,8 +129,7 @@ class AudioCueScheduler(
 
         if (reenabled || switchedToTime || timeIntervalChanged) {
             val intervalMs = clean.cueTimeIntervalSeconds * 1000L
-            val completedBuckets = latestMovingTimeMs / intervalMs
-            nextTimeTriggerMovingTimeMs = (completedBuckets + 1L) * intervalMs
+            nextTimeTriggerMovingTimeMs = computeNextTimeTrigger(latestMovingTimeMs, intervalMs)
         }
     }
 
@@ -182,9 +219,10 @@ class AudioCueScheduler(
         if (dist < nextDistanceTriggerMeters) return null
 
         val intervalMeters = settings.cueDistanceIntervalMeters.toDouble()
-        val k = floor(dist / intervalMeters).toLong()
-        val triggeredTargetMeters = k * intervalMeters
-        nextDistanceTriggerMeters = (k + 1L) * intervalMeters
+        val k = floor(dist / intervalMeters)
+        val rawTriggeredTarget = k * intervalMeters
+        val triggeredTargetMeters = if (rawTriggeredTarget.isFinite()) rawTriggeredTarget else dist
+        nextDistanceTriggerMeters = computeNextDistanceTrigger(dist, intervalMeters)
 
         val stepDist = dist - prevDist
         val crossedMovingTimeMs = if (stepDist > 1e-9) {
@@ -222,11 +260,11 @@ class AudioCueScheduler(
         currentPace: Double?,
         elevationGain: Double,
     ): CueAnnouncement? {
-        if (!isMoving || movingMs < nextTimeTriggerMovingTimeMs) return null
+        val nextTrigger = nextTimeTriggerMovingTimeMs ?: return null
+        if (!isMoving || movingMs < nextTrigger) return null
 
         val intervalMs = settings.cueTimeIntervalSeconds * 1000L
-        val k = movingMs / intervalMs
-        nextTimeTriggerMovingTimeMs = (k + 1L) * intervalMs
+        nextTimeTriggerMovingTimeMs = computeNextTimeTrigger(movingMs, intervalMs)
 
         val windowStartMs = (movingMs - intervalMs).coerceAtLeast(0L)
         val distanceAtWindowStart = interpolateDistanceAt(windowStartMs)
@@ -274,6 +312,23 @@ class AudioCueScheduler(
             }
         }
         return timeSamples.last().distanceMeters
+    }
+
+    private fun computeNextDistanceTrigger(dist: Double, intervalMeters: Double): Double {
+        val completedBuckets = floor(dist / intervalMeters)
+        if (!completedBuckets.isFinite()) return Double.POSITIVE_INFINITY
+        val next = (completedBuckets + 1.0) * intervalMeters
+        return if (!next.isFinite() || next <= dist) Double.POSITIVE_INFINITY else next
+    }
+
+    private fun computeNextTimeTrigger(movingMs: Long, intervalMs: Long): Long? {
+        if (intervalMs <= 0L) return null
+        val completedBuckets = movingMs / intervalMs
+        return if (completedBuckets >= Long.MAX_VALUE / intervalMs) {
+            null
+        } else {
+            (completedBuckets + 1L) * intervalMs
+        }
     }
 
     private fun computePaceSecPerKm(distanceMeters: Double, durationMs: Long): Double? {

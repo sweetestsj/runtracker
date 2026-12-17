@@ -97,8 +97,81 @@ class GpsFilter(
 
     private val rollingMovingPoints = ArrayDeque<FilteredTrackPoint>()
 
+    fun currentMovingTimeMs(): Long = movingTimeMs
+
+    fun isPaused(): Boolean = isPaused
+
+    fun lastTimestampMs(): Long? = lastTimestampMs
+
+    fun lastAnchor(): LatLon? = if (hasAcceptedFix) LatLon(lastMovingAnchorLat, lastMovingAnchorLon) else null
+
+    fun restoreFromPoints(
+        points: List<FilteredTrackPoint>,
+        initialMovingTimeMs: Long,
+        paused: Boolean,
+        breakSegment: Boolean = false,
+    ) {
+        isPaused = paused
+        startNewSegmentOnNextFix = false
+        rollingMovingPoints.clear()
+
+        val validPoints = points
+            .asSequence()
+            .filter {
+                GeoMath.isValidCoordinate(it.latitude, it.longitude) &&
+                    it.timestampMs >= 0L &&
+                    it.cumulativeDistanceMeters.isFinite() &&
+                    it.cumulativeDistanceMeters >= 0.0
+            }
+            .sortedWith(compareBy<FilteredTrackPoint> { it.sequenceIndex }.thenBy { it.timestampMs })
+            .toList()
+
+        if (validPoints.isEmpty()) {
+            currentSegmentIndex = 0
+            firstTimestampMs = null
+            lastTimestampMs = null
+            lastMovingAnchorLat = 0.0
+            lastMovingAnchorLon = 0.0
+            hasAcceptedFix = false
+            nextSequenceIndex = 0
+            cumulativeDistanceMeters = 0.0
+            movingTimeMs = initialMovingTimeMs.coerceAtLeast(0L)
+            return
+        }
+
+        val last = validPoints.last()
+        firstTimestampMs = validPoints.first().timestampMs
+        lastTimestampMs = last.timestampMs
+        lastMovingAnchorLat = last.latitude
+        lastMovingAnchorLon = last.longitude
+        hasAcceptedFix = true
+        currentSegmentIndex = last.segmentIndex.coerceAtLeast(0)
+        nextSequenceIndex = (last.sequenceIndex + 1).coerceAtLeast(validPoints.size)
+        cumulativeDistanceMeters = last.cumulativeDistanceMeters
+        movingTimeMs = maxOf(initialMovingTimeMs.coerceAtLeast(0L), last.movingTimeMs)
+
+        if (breakSegment) {
+            startNewSegment()
+        } else {
+            for (pt in validPoints) {
+                if (pt.segmentIndex == currentSegmentIndex && pt.isMoving) {
+                    rollingMovingPoints.addLast(pt)
+                }
+            }
+            trimRollingWindow()
+        }
+    }
+
     fun updateConfig(newConfig: GpsFilterConfig) {
         config = newConfig
+    }
+
+    fun startNewSegment() {
+        if (hasAcceptedFix && !startNewSegmentOnNextFix) {
+            currentSegmentIndex += 1
+            startNewSegmentOnNextFix = true
+            rollingMovingPoints.clear()
+        }
     }
 
     fun onPause() {
@@ -109,11 +182,7 @@ class GpsFilter(
     fun onResume() {
         if (!isPaused) return
         isPaused = false
-        if (hasAcceptedFix && !startNewSegmentOnNextFix) {
-            currentSegmentIndex += 1
-            startNewSegmentOnNextFix = true
-            rollingMovingPoints.clear()
-        }
+        startNewSegment()
     }
 
     fun process(fix: RawGpsFix): GpsFilterResult {

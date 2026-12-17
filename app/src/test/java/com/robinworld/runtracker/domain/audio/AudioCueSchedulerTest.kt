@@ -151,4 +151,60 @@ class AudioCueSchedulerTest {
         assertNull(scheduler.onProgress(CueProgressSnapshot(5.0, 4_000L)))
         assertNull(scheduler.onProgress(CueProgressSnapshot(12.0, 2_000L)))
     }
+
+    @Test
+    fun `restore in DISTANCE and TIME modes avoids re-firing passed milestones and computes accurate post-restore pace`() {
+        val distSettings = UserSettings(
+            audioCuesEnabled = true,
+            cueTriggerMode = CueTriggerMode.DISTANCE,
+            cueDistanceIntervalMeters = 500,
+        )
+        val distScheduler = AudioCueScheduler(distSettings)
+        // Restored at 600m in 150s (steady 4.0 m/s -> 250 sec/km)
+        distScheduler.restore(distanceMeters = 600.0, movingTimeMs = 150_000L, newSettings = distSettings)
+
+        // Passed 500m milestone must NOT re-fire
+        assertNull(distScheduler.onProgress(CueProgressSnapshot(700.0, 175_000L)))
+        // Next milestone at 1000m fires with accurate ~250 sec/km pace
+        val distCue = distScheduler.onProgress(CueProgressSnapshot(1_020.0, 255_000L))
+        assertNotNull(distCue)
+        assertEquals(250.0, distCue!!.intervalPaceSecPerKm!!, 0.2)
+
+        val timeSettings = UserSettings(
+            audioCuesEnabled = true,
+            cueTriggerMode = CueTriggerMode.TIME,
+            cueTimeIntervalSeconds = 120,
+        )
+        val timeScheduler = AudioCueScheduler(timeSettings)
+        timeScheduler.restore(distanceMeters = 600.0, movingTimeMs = 150_000L, newSettings = timeSettings)
+
+        // Passed 120s milestone must NOT re-fire
+        assertNull(timeScheduler.onProgress(CueProgressSnapshot(720.0, 180_000L, isMoving = true)))
+        // Crossing 240s at 960m computes 120s window (120s=480m -> 240s=960m => 480m/120s = 250 sec/km)
+        val timeCue = timeScheduler.onProgress(CueProgressSnapshot(960.0, 240_000L, isMoving = true))
+        assertNotNull(timeCue)
+        assertEquals(250.0, timeCue!!.intervalPaceSecPerKm!!, 0.2)
+    }
+
+    @Test
+    fun `handles extreme distance and time values without Long overflow re-firing`() {
+        val distSettings = UserSettings(
+            audioCuesEnabled = true,
+            cueTriggerMode = CueTriggerMode.DISTANCE,
+            cueDistanceIntervalMeters = 1,
+        )
+        val distScheduler = AudioCueScheduler(distSettings)
+        // dist / interval > Long.MAX_VALUE (~9.22e18)
+        distScheduler.restore(distanceMeters = 1e20, movingTimeMs = 10_000L, newSettings = distSettings)
+        assertNull(distScheduler.onProgress(CueProgressSnapshot(1e20, 11_000L)))
+
+        val timeSettings = UserSettings(
+            audioCuesEnabled = true,
+            cueTriggerMode = CueTriggerMode.TIME,
+            cueTimeIntervalSeconds = 1,
+        )
+        val timeScheduler = AudioCueScheduler(timeSettings)
+        timeScheduler.restore(distanceMeters = 100.0, movingTimeMs = Long.MAX_VALUE - 500L, newSettings = timeSettings)
+        assertNull(timeScheduler.onProgress(CueProgressSnapshot(105.0, Long.MAX_VALUE, isMoving = true)))
+    }
 }

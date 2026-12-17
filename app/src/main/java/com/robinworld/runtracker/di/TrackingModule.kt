@@ -1,0 +1,59 @@
+package com.robinworld.runtracker.di
+
+import com.robinworld.runtracker.service.AndroidAudioFocusController
+import com.robinworld.runtracker.service.AndroidRunServiceBridge
+import com.robinworld.runtracker.service.AndroidTtsEngine
+import com.robinworld.runtracker.service.AudioFocusController
+import com.robinworld.runtracker.service.Clock
+import com.robinworld.runtracker.service.FusedLocationClientImpl
+import com.robinworld.runtracker.service.LocationClient
+import com.robinworld.runtracker.service.RunServiceBridge
+import com.robinworld.runtracker.service.SystemClock
+import com.robinworld.runtracker.service.TtsEngine
+import dagger.Binds
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.components.SingletonComponent
+import javax.inject.Qualifier
+import javax.inject.Singleton
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class ApplicationScope
+
+@Module
+@InstallIn(SingletonComponent::class)
+abstract class TrackingModule {
+
+    @Binds
+    @Singleton
+    abstract fun bindTtsEngine(impl: AndroidTtsEngine): TtsEngine
+
+    @Binds
+    @Singleton
+    abstract fun bindAudioFocusController(impl: AndroidAudioFocusController): AudioFocusController
+
+    @Binds
+    @Singleton
+    abstract fun bindLocationClient(impl: FusedLocationClientImpl): LocationClient
+
+    @Binds
+    @Singleton
+    abstract fun bindRunServiceBridge(impl: AndroidRunServiceBridge): RunServiceBridge
+
+    @Binds
+    @Singleton
+    abstract fun bindClock(impl: SystemClock): Clock
+
+    companion object {
+        @Provides
+        @Singleton
+        @ApplicationScope
+        fun provideApplicationScope(): CoroutineScope =
+            CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    }
+}

@@ -770,4 +770,75 @@ class RunTrackerDatabaseAndRepositoryTest {
             val defaultsCount = shoeRepository.observeAllShoes().first().count { it.isDefault }
             assertEquals(1, defaultsCount)
         }
+
+    @Test
+    fun `flushActiveRunBatch commits atomically and ignores duplicate runId sequenceIndex retries`() =
+        runTest {
+            val runId = runRepository.insertRun(
+                RunEntity(status = RunStatus.IN_PROGRESS, startedAtMs = 1_000L),
+            )
+            val run = runRepository.getRunById(runId)!!
+
+            val batch = listOf(
+                TrackPointEntity(
+                    runId = runId,
+                    sequenceIndex = 0,
+                    timestampMs = 1_000L,
+                    latitude = 37.7749,
+                    longitude = -122.4194,
+                    cumulativeDistanceMeters = 0.0,
+                ),
+                TrackPointEntity(
+                    runId = runId,
+                    sequenceIndex = 1,
+                    timestampMs = 6_000L,
+                    latitude = 37.7751,
+                    longitude = -122.4194,
+                    cumulativeDistanceMeters = 20.0,
+                ),
+            )
+
+            // Simulate SQLite update failure inside transaction -> trackpoints must roll back atomically!
+            val sqliteDb = db.openHelper.writableDatabase
+            sqliteDb.execSQL(
+                "CREATE TRIGGER fail_run_update BEFORE UPDATE ON runs " +
+                    "BEGIN SELECT RAISE(ABORT, 'simulated disk error'); END;",
+            )
+            var threw = false
+            try {
+                runRepository.flushActiveRunBatch(
+                    run = run.copy(distanceMeters = 20.0, movingTimeMs = 5_000L),
+                    trackPoints = batch,
+                )
+            } catch (_: Throwable) {
+                threw = true
+            }
+            assertTrue(threw)
+            assertEquals(0, runRepository.countTrackPoints(runId))
+            assertEquals(0.0, runRepository.getRunById(runId)!!.distanceMeters, 0.0)
+
+            // Drop trigger and retry batch + duplicate sequenceIndex -> succeeds with zero duplicates
+            sqliteDb.execSQL("DROP TRIGGER fail_run_update;")
+            runRepository.flushActiveRunBatch(
+                run = run.copy(distanceMeters = 20.0, movingTimeMs = 5_000L),
+                trackPoints = batch,
+            )
+            assertEquals(2, runRepository.countTrackPoints(runId))
+
+            // Re-inserting overlapping sequenceIndex (0, 1) + new point (2) is idempotent
+            runRepository.flushActiveRunBatch(
+                run = run.copy(distanceMeters = 40.0, movingTimeMs = 10_000L),
+                trackPoints = batch + TrackPointEntity(
+                    runId = runId,
+                    sequenceIndex = 2,
+                    timestampMs = 11_000L,
+                    latitude = 37.7753,
+                    longitude = -122.4194,
+                    cumulativeDistanceMeters = 40.0,
+                ),
+            )
+            val points = runRepository.getTrackPoints(runId)
+            assertEquals(listOf(0, 1, 2), points.map { it.sequenceIndex })
+            assertEquals(40.0, runRepository.getRunById(runId)!!.distanceMeters, 0.0)
+        }
 }
