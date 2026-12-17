@@ -26,6 +26,10 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.robinworld.runtracker.data.prefs.UserSettings
 import com.robinworld.runtracker.data.prefs.UserSettingsLoadState
+import com.robinworld.runtracker.ui.dashboard.DashboardCallbacks
+import com.robinworld.runtracker.ui.dashboard.DashboardRoute
+import com.robinworld.runtracker.ui.dashboard.DashboardScreen
+import com.robinworld.runtracker.ui.dashboard.DashboardUiState
 import com.robinworld.runtracker.ui.detail.RUN_DETAIL_ARG_ID
 import com.robinworld.runtracker.ui.detail.RunDetailCallbacks
 import com.robinworld.runtracker.ui.detail.RunDetailLoadState
@@ -40,16 +44,20 @@ import com.robinworld.runtracker.ui.record.RecordRoute
 import com.robinworld.runtracker.ui.record.RecordScreen
 import com.robinworld.runtracker.ui.record.RecordScreenCallbacks
 import com.robinworld.runtracker.ui.record.RecordUiState
-import com.robinworld.runtracker.ui.screens.HomeScreen
 import com.robinworld.runtracker.ui.screens.MoreScreen
 import com.robinworld.runtracker.ui.screens.TrendsScreen
 import com.robinworld.runtracker.ui.settings.AudioCueSettingsCallbacks
 import com.robinworld.runtracker.ui.settings.AudioCueSettingsRoute
 import com.robinworld.runtracker.ui.settings.AudioCueSettingsScreen
 import com.robinworld.runtracker.ui.settings.AudioCueSettingsUiState
+import com.robinworld.runtracker.ui.settings.GeneralSettingsCallbacks
+import com.robinworld.runtracker.ui.settings.GeneralSettingsRoute
+import com.robinworld.runtracker.ui.settings.GeneralSettingsScreen
+import com.robinworld.runtracker.ui.settings.GeneralSettingsUiState
 import dagger.hilt.internal.GeneratedComponentManager
 
 const val AUDIO_CUE_SETTINGS_ROUTE = "audio_cue_settings"
+const val GENERAL_SETTINGS_ROUTE = "general_settings"
 const val RUN_DETAIL_ROUTE_BASE = "run_detail"
 const val RUN_DETAIL_ROUTE = "$RUN_DETAIL_ROUTE_BASE/{$RUN_DETAIL_ARG_ID}"
 
@@ -65,8 +73,26 @@ fun RunTrackerNavShell(
     val isTopLevel = TopLevelDestination.entries.any { it.route == currentDestination?.route }
     val hasHilt = LocalContext.current.hasHiltComponentManager()
 
+    val navigateToTopLevel: (TopLevelDestination) -> Unit = { destination ->
+        if (currentDestination?.route != destination.route) {
+            navController.navigate(destination.route) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
+
     val navigateToAudioCueSettings = {
         navController.navigate(AUDIO_CUE_SETTINGS_ROUTE) {
+            launchSingleTop = true
+        }
+    }
+
+    val navigateToGeneralSettings = {
+        navController.navigate(GENERAL_SETTINGS_ROUTE) {
             launchSingleTop = true
         }
     }
@@ -89,17 +115,7 @@ fun RunTrackerNavShell(
                         NavigationBarItem(
                             modifier = Modifier.testTag(destination.tabTestTag),
                             selected = selected,
-                            onClick = {
-                                if (currentDestination?.route != destination.route) {
-                                    navController.navigate(destination.route) {
-                                        popUpTo(navController.graph.findStartDestination().id) {
-                                            saveState = true
-                                        }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                }
-                            },
+                            onClick = { navigateToTopLevel(destination) },
                             icon = {
                                 Icon(
                                     imageVector = destination.icon,
@@ -127,7 +143,24 @@ fun RunTrackerNavShell(
                 .padding(innerPadding),
         ) {
             composable(TopLevelDestination.HOME.route) {
-                HomeScreen()
+                if (hasHilt) {
+                    DashboardRoute(
+                        onRunClick = navigateToRunDetail,
+                        onOpenTrends = { navigateToTopLevel(TopLevelDestination.TRENDS) },
+                        onOpenTrack = { navigateToTopLevel(TopLevelDestination.TRACK) },
+                    )
+                } else {
+                    DashboardScreen(
+                        uiState = DashboardUiState(
+                            settingsState = UserSettingsLoadState.Ready(UserSettings()),
+                        ),
+                        callbacks = DashboardCallbacks(
+                            onRunClick = navigateToRunDetail,
+                            onOpenTrends = { navigateToTopLevel(TopLevelDestination.TRENDS) },
+                            onOpenTrack = { navigateToTopLevel(TopLevelDestination.TRACK) },
+                        ),
+                    )
+                }
             }
             composable(TopLevelDestination.RUNS.route) {
                 if (hasHilt) {
@@ -160,7 +193,10 @@ fun RunTrackerNavShell(
                 TrendsScreen()
             }
             composable(TopLevelDestination.MORE.route) {
-                MoreScreen(onOpenAudioCueSettings = navigateToAudioCueSettings)
+                MoreScreen(
+                    onOpenAudioCueSettings = navigateToAudioCueSettings,
+                    onOpenGeneralSettings = navigateToGeneralSettings,
+                )
             }
             composable(
                 route = RUN_DETAIL_ROUTE,
@@ -176,6 +212,21 @@ fun RunTrackerNavShell(
                     RunDetailScreen(
                         uiState = RunDetailUiState(loadState = RunDetailLoadState.NotFound),
                         callbacks = RunDetailCallbacks(),
+                        onNavigateBack = { navController.popBackStack() },
+                    )
+                }
+            }
+            composable(GENERAL_SETTINGS_ROUTE) {
+                if (hasHilt) {
+                    GeneralSettingsRoute(
+                        onNavigateBack = { navController.popBackStack() },
+                    )
+                } else {
+                    GeneralSettingsScreen(
+                        uiState = GeneralSettingsUiState(
+                            loadState = UserSettingsLoadState.Ready(UserSettings()),
+                        ),
+                        callbacks = GeneralSettingsCallbacks(),
                         onNavigateBack = { navController.popBackStack() },
                     )
                 }

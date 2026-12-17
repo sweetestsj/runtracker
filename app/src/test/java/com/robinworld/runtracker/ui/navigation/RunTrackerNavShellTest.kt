@@ -27,7 +27,7 @@ class RunTrackerNavShellTest {
             }
         }
 
-        // Starts on Home
+        // Starts on Home (Dashboard)
         composeRule.onNodeWithTag(TopLevelDestination.HOME.screenTestTag).assertIsDisplayed()
 
         // Navigate across all 5 tabs
@@ -39,6 +39,27 @@ class RunTrackerNavShellTest {
             composeRule.onNodeWithTag(destination.tabTestTag).performClick()
             composeRule.onNodeWithTag(destination.screenTestTag).assertIsDisplayed()
         }
+    }
+
+    @Test
+    fun `More tab navigates to General Settings and Home empty CTA navigates to Track`() {
+        composeRule.setContent {
+            RunTrackerTheme(dynamicColor = false) {
+                RunTrackerNavShell()
+            }
+        }
+
+        // Dashboard empty state Start a Run CTA opens Track tab
+        composeRule.onNodeWithTag("dashboard_start_run_btn").performClick()
+        composeRule.onNodeWithTag(TopLevelDestination.TRACK.screenTestTag).assertIsDisplayed()
+
+        // More -> General Settings -> Back
+        composeRule.onNodeWithTag(TopLevelDestination.MORE.tabTestTag).performClick()
+        composeRule.onNodeWithTag("more_general_settings_item").performClick()
+        composeRule.onNodeWithTag("screen_general_settings").assertIsDisplayed()
+        composeRule.onNodeWithTag(TopLevelDestination.MORE.tabTestTag).assertDoesNotExist()
+        composeRule.onNodeWithTag("general_settings_back_btn").performClick()
+        composeRule.onNodeWithTag(TopLevelDestination.MORE.screenTestTag).assertIsDisplayed()
     }
 
     @Test

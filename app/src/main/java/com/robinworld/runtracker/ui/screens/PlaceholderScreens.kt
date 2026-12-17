@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -15,16 +17,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.robinworld.runtracker.ui.navigation.TopLevelDestination
-
-@Composable
-fun HomeScreen(modifier: Modifier = Modifier) {
-    PlaceholderScreen(
-        title = "Home",
-        subtitle = "Weekly goal, recent activity, and training summary.",
-        testTag = TopLevelDestination.HOME.screenTestTag,
-        modifier = modifier,
-    )
-}
 
 @Composable
 fun TrendsScreen(modifier: Modifier = Modifier) {
@@ -39,11 +31,13 @@ fun TrendsScreen(modifier: Modifier = Modifier) {
 @Composable
 fun MoreScreen(
     onOpenAudioCueSettings: () -> Unit = {},
+    onOpenGeneralSettings: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(
         modifier = modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(16.dp)
             .testTag(TopLevelDestination.MORE.screenTestTag),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -53,6 +47,28 @@ fun MoreScreen(
             style = MaterialTheme.typography.headlineMedium,
             color = MaterialTheme.colorScheme.onBackground,
         )
+        Card(
+            onClick = onOpenGeneralSettings,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("more_general_settings_item"),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "General Settings",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "Units, threshold pace, weekly goal, auto-pause & battery",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         Card(
             onClick = onOpenAudioCueSettings,
             modifier = Modifier
@@ -76,19 +92,42 @@ fun MoreScreen(
             }
         }
         Card(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("more_shoes_placeholder_item"),
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = "Shoes & Training Preferences",
+                    text = "Shoes & Gear",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    text = "Units, threshold pace, weekly goal, and shoe rotation.",
+                    text = "Shoe rotation, default shoe, and retirement mileage (Milestone 5).",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("more_backup_placeholder_item"),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "Data & GPX Backup",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "Export GPX routes, import GPX, and JSON backup/restore (Milestone 6).",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
