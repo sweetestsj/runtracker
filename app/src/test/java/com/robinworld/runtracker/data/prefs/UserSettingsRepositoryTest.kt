@@ -267,4 +267,90 @@ class UserSettingsRepositoryTest {
             }
             assertTrue("Expected IOException to propagate instead of emitting defaults", caughtIo)
         }
+
+    @Test
+    fun `updateSettings performs atomic read-modify-write and sanitizes invalid fields`() =
+        runTest {
+            val file = File(tempFolder.newFolder(), "update_settings.preferences_pb")
+            val job = SupervisorJob()
+            val scope = CoroutineScope(job + Dispatchers.IO)
+            try {
+                val dataStore = PreferenceDataStoreFactory.create(
+                    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+                    scope = scope,
+                    produceFile = { file },
+                )
+                val repo = UserSettingsRepository(dataStore)
+
+                repo.setDistanceUnit(DistanceUnit.MILE)
+                repo.setCueSpeakCurrentPace(true)
+
+                repo.updateSettings { current ->
+                    current.copy(
+                        thresholdPaceSecPerKm = Double.NaN,
+                        autoPauseSpeedThresholdMps = -0.0f,
+                        weeklyDistanceGoalMeters = -0.0,
+                        cueDistanceIntervalMeters = 0,
+                        cueTimeIntervalSeconds = -5,
+                        cueSpeechRate = 4.0f,
+                    )
+                }
+
+                val updated = repo.settings.first()
+                // Untouched previously saved fields remain intact
+                assertEquals(DistanceUnit.MILE, updated.distanceUnit)
+                assertTrue(updated.cueSpeakCurrentPace)
+                // Invalid values clamped/normalized cleanly
+                assertEquals(300.0, updated.thresholdPaceSecPerKm, 0.0)
+                assertEquals(0, java.lang.Float.floatToRawIntBits(updated.autoPauseSpeedThresholdMps))
+                assertEquals(0L, java.lang.Double.doubleToRawLongBits(updated.weeklyDistanceGoalMeters))
+                assertEquals(1, updated.cueDistanceIntervalMeters)
+                assertEquals(1, updated.cueTimeIntervalSeconds)
+                assertEquals(1.5f, updated.cueSpeechRate, 0.0f)
+            } finally {
+                job.cancelAndJoin()
+            }
+        }
+
+    @Test
+    fun `setters handle NaN Infinity and negative zero across numeric preferences`() = runTest {
+        val file = File(tempFolder.newFolder(), "nonfinite_setters.preferences_pb")
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.IO)
+        try {
+            val dataStore = PreferenceDataStoreFactory.create(
+                corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+                scope = scope,
+                produceFile = { file },
+            )
+            val repo = UserSettingsRepository(dataStore)
+
+            repo.setThresholdPaceSecPerKm(250.0)
+            repo.setThresholdPaceSecPerKm(Double.NaN)
+            assertEquals(300.0, repo.settings.first().thresholdPaceSecPerKm, 0.0)
+
+            repo.setThresholdPaceSecPerKm(Double.POSITIVE_INFINITY)
+            assertEquals(300.0, repo.settings.first().thresholdPaceSecPerKm, 0.0)
+
+            repo.setWeeklyDistanceGoalMeters(Double.NEGATIVE_INFINITY)
+            assertEquals(30_000.0, repo.settings.first().weeklyDistanceGoalMeters, 0.0)
+
+            repo.setWeeklyDistanceGoalMeters(-0.0)
+            assertEquals(
+                0L,
+                java.lang.Double.doubleToRawLongBits(repo.settings.first().weeklyDistanceGoalMeters),
+            )
+
+            repo.setAutoPauseSpeedThresholdMps(Float.POSITIVE_INFINITY)
+            assertEquals(0.8f, repo.settings.first().autoPauseSpeedThresholdMps, 0.0f)
+
+            repo.setAutoPauseSpeedThresholdMps(-0.0f)
+            assertEquals(
+                0,
+                java.lang.Float.floatToRawIntBits(repo.settings.first().autoPauseSpeedThresholdMps),
+            )
+        } finally {
+            job.cancelAndJoin()
+        }
+    }
 }

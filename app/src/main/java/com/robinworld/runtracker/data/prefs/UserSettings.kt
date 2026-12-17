@@ -1,12 +1,14 @@
 package com.robinworld.runtracker.data.prefs
 
+import java.util.Locale
+
 enum class DistanceUnit {
     KM,
     MILE;
 
     companion object {
         fun fromStorage(raw: String?): DistanceUnit {
-            val normalized = raw?.trim()?.uppercase() ?: return KM
+            val normalized = raw?.trim()?.uppercase(Locale.ROOT) ?: return KM
             return entries.firstOrNull { it.name == normalized } ?: KM
         }
     }
@@ -19,7 +21,7 @@ enum class CueTriggerMode {
 
     companion object {
         fun fromStorage(raw: String?): CueTriggerMode {
-            val normalized = raw?.trim()?.uppercase() ?: return DISTANCE
+            val normalized = raw?.trim()?.uppercase(Locale.ROOT) ?: return DISTANCE
             return entries.firstOrNull { it.name == normalized } ?: DISTANCE
         }
     }

@@ -1,18 +1,24 @@
 package com.robinworld.runtracker.data.db
 
 import android.content.Context
+import android.database.sqlite.SQLiteConstraintException
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.robinworld.runtracker.data.prefs.DistanceUnit
 import com.robinworld.runtracker.data.repository.RunRepository
 import com.robinworld.runtracker.data.repository.ShoeRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -478,4 +484,290 @@ class RunTrackerDatabaseAndRepositoryTest {
         assertEquals(RunStatus.COMPLETED, allRuns.first().status)
         assertEquals(RunType.EASY, allRuns.first().runType)
     }
+
+    @Test
+    fun `deleting run holding current best PR promotes next fastest remaining PR deterministically`() =
+        runTest {
+            val run1 = runRepository.insertRun(
+                RunEntity(status = RunStatus.COMPLETED, startedAtMs = 1_000L),
+            )
+            val run2 = runRepository.insertRun(
+                RunEntity(status = RunStatus.COMPLETED, startedAtMs = 2_000L),
+            )
+            val run3 = runRepository.insertRun(
+                RunEntity(status = RunStatus.COMPLETED, startedAtMs = 3_000L),
+            )
+
+            // run1 (260s), run3 (260s but achieved later), run2 (245s fastest)
+            runRepository.recordPersonalRecord(
+                PersonalRecordEntity(
+                    distanceKey = "1K",
+                    targetDistanceMeters = 1_000.0,
+                    runId = run1,
+                    durationMs = 260_000L,
+                    achievedAtMs = 1_000L,
+                    startPointIndex = 0,
+                    endPointIndex = 10,
+                    isCurrentBest = true,
+                ),
+            )
+            runRepository.recordPersonalRecord(
+                PersonalRecordEntity(
+                    distanceKey = "1K",
+                    targetDistanceMeters = 1_000.0,
+                    runId = run3,
+                    durationMs = 260_000L,
+                    achievedAtMs = 3_000L,
+                    startPointIndex = 0,
+                    endPointIndex = 10,
+                    isCurrentBest = false,
+                ),
+            )
+            runRepository.recordPersonalRecord(
+                PersonalRecordEntity(
+                    distanceKey = "1K",
+                    targetDistanceMeters = 1_000.0,
+                    runId = run2,
+                    durationMs = 245_000L,
+                    achievedAtMs = 2_000L,
+                    startPointIndex = 0,
+                    endPointIndex = 10,
+                    isCurrentBest = true,
+                ),
+            )
+
+            runRepository.deleteRunById(run2)
+
+            // Deterministic tiebreaker promotes run1 (earlier achievedAtMs / lower id)
+            val promoted = runRepository.getCurrentBestPr("1K")
+            assertNotNull(promoted)
+            assertEquals(run1, promoted!!.runId)
+            assertEquals(260_000L, promoted.durationMs)
+            assertTrue(promoted.isCurrentBest)
+            assertEquals(1, runRepository.observeCurrentBestPrs().first().size)
+        }
+
+    @Test
+    fun `saveCompletedRunArtifacts normalizes runId and recomputes current best PRs atomically`() =
+        runTest {
+            val run1 = runRepository.insertRun(
+                RunEntity(status = RunStatus.COMPLETED, startedAtMs = 1_000L),
+            )
+            val run2 = runRepository.insertRun(
+                RunEntity(status = RunStatus.IN_PROGRESS, startedAtMs = 2_000L),
+            )
+
+            runRepository.recordPersonalRecord(
+                PersonalRecordEntity(
+                    distanceKey = "1K",
+                    targetDistanceMeters = 1_000.0,
+                    runId = run1,
+                    durationMs = 260_000L,
+                    achievedAtMs = 1_000L,
+                    startPointIndex = 0,
+                    endPointIndex = 10,
+                    isCurrentBest = true,
+                ),
+            )
+
+            val run2Entity = runRepository.getRunById(run2)!!
+            // Intentionally pass mismatched runId = 999L to test normalization
+            runRepository.saveCompletedRunArtifacts(
+                run = run2Entity.copy(
+                    status = RunStatus.COMPLETED,
+                    distanceMeters = 5_000.0,
+                    endedAtMs = 3_500L,
+                ),
+                splits = listOf(
+                    SplitEntity(
+                        runId = 999L,
+                        unitType = DistanceUnit.KM,
+                        splitNumber = 1,
+                        distanceMeters = 1_000.0,
+                        durationMs = 240_000L,
+                    ),
+                ),
+                personalRecords = listOf(
+                    PersonalRecordEntity(
+                        distanceKey = "1K",
+                        targetDistanceMeters = 1_000.0,
+                        runId = 999L,
+                        durationMs = 240_000L,
+                        achievedAtMs = 2_500L,
+                        startPointIndex = 0,
+                        endPointIndex = 10,
+                        isCurrentBest = true,
+                    ),
+                ),
+            )
+
+            assertEquals(1, runRepository.getSplits(run2).size)
+            assertEquals(run2, runRepository.getSplits(run2).first().runId)
+            val bestAfterSave = runRepository.getCurrentBestPr("1K")
+            assertNotNull(bestAfterSave)
+            assertEquals(run2, bestAfterSave!!.runId)
+            assertEquals(1, runRepository.observePrHistory("1K").first().count { it.isCurrentBest })
+
+            // Removing run2's PR during re-save restores run1 as current best
+            runRepository.saveCompletedRunArtifacts(
+                run = runRepository.getRunById(run2)!!,
+                splits = emptyList(),
+                personalRecords = emptyList(),
+            )
+            val restoredBest = runRepository.getCurrentBestPr("1K")
+            assertNotNull(restoredBest)
+            assertEquals(run1, restoredBest!!.runId)
+            assertTrue(restoredBest.isCurrentBest)
+        }
+
+    @Test
+    fun `replaceSplits and saveCompletedRunArtifacts enforce positive runId and normalize mismatched splits`() =
+        runTest {
+            val run1 = runRepository.insertRun(
+                RunEntity(status = RunStatus.COMPLETED, startedAtMs = 1_000L),
+            )
+            val run2 = runRepository.insertRun(
+                RunEntity(status = RunStatus.COMPLETED, startedAtMs = 2_000L),
+            )
+
+            runRepository.replaceSplits(
+                runId = run2,
+                splits = listOf(
+                    SplitEntity(
+                        runId = run2,
+                        unitType = DistanceUnit.KM,
+                        splitNumber = 1,
+                        distanceMeters = 1_000.0,
+                        durationMs = 310_000L,
+                    ),
+                ),
+            )
+
+            // Passing split with wrong runId = run2 must normalize to run1 without corrupting run2
+            runRepository.replaceSplits(
+                runId = run1,
+                splits = listOf(
+                    SplitEntity(
+                        runId = run2,
+                        unitType = DistanceUnit.KM,
+                        splitNumber = 1,
+                        distanceMeters = 1_000.0,
+                        durationMs = 290_000L,
+                    ),
+                ),
+            )
+
+            assertEquals(290_000L, runRepository.getSplits(run1).single().durationMs)
+            assertEquals(310_000L, runRepository.getSplits(run2).single().durationMs)
+
+            var invalidReplaceRejected = false
+            try {
+                runRepository.replaceSplits(0L, emptyList())
+            } catch (e: IllegalArgumentException) {
+                invalidReplaceRejected = true
+            }
+            assertTrue(invalidReplaceRejected)
+
+            var invalidSaveRejected = false
+            try {
+                runRepository.saveCompletedRunArtifacts(
+                    run = RunEntity(id = 0L, status = RunStatus.COMPLETED, startedAtMs = 1_000L),
+                    splits = emptyList(),
+                    personalRecords = emptyList(),
+                )
+            } catch (e: IllegalArgumentException) {
+                invalidSaveRejected = true
+            }
+            assertTrue(invalidSaveRejected)
+        }
+
+    @Test
+    fun `inserting duplicate run or shoe id aborts instead of triggering destructive ON DELETE cascade or set null`() =
+        runTest {
+            val shoeId = shoeRepository.insertShoe(
+                ShoeEntity(name = "Nimbus", createdAtMs = 1_000L),
+            )
+            val runId = runRepository.insertRun(
+                RunEntity(status = RunStatus.COMPLETED, startedAtMs = 2_000L, shoeId = shoeId),
+            )
+            runRepository.insertTrackPoint(
+                TrackPointEntity(
+                    runId = runId,
+                    sequenceIndex = 0,
+                    timestampMs = 2_000L,
+                    latitude = 37.0,
+                    longitude = -122.0,
+                ),
+            )
+
+            try {
+                runRepository.insertRun(
+                    RunEntity(id = runId, status = RunStatus.COMPLETED, startedAtMs = 2_000L),
+                )
+                fail("Expected SQLiteConstraintException on duplicate RunEntity id")
+            } catch (_: SQLiteConstraintException) {
+                // Expected ABORT
+            }
+            assertEquals(1, runRepository.countTrackPoints(runId))
+
+            try {
+                shoeRepository.insertShoe(
+                    ShoeEntity(id = shoeId, name = "Nimbus Copy", createdAtMs = 1_500L),
+                )
+                fail("Expected SQLiteConstraintException on duplicate ShoeEntity id")
+            } catch (_: SQLiteConstraintException) {
+                // Expected ABORT
+            }
+            assertEquals(shoeId, runRepository.getRunById(runId)?.shoeId)
+        }
+
+    @Test
+    fun `ShoeRepository guards updateShoe missing id retired default insert and concurrent setDefaultShoe`() =
+        runTest {
+            val shoeA = shoeRepository.insertShoe(
+                ShoeEntity(name = "Shoe A", isDefault = true, createdAtMs = 100L),
+            )
+            val shoeB = shoeRepository.insertShoe(
+                ShoeEntity(name = "Shoe B", isDefault = false, createdAtMs = 200L),
+            )
+            val retiredAttempt = shoeRepository.insertShoe(
+                ShoeEntity(
+                    name = "Retired Default Attempt",
+                    isDefault = true,
+                    isRetired = true,
+                    createdAtMs = 300L,
+                ),
+            )
+
+            // insertShoe(isRetired = true, isDefault = true) forces isDefault = false
+            assertFalse(shoeRepository.getShoeById(retiredAttempt)!!.isDefault)
+            assertEquals(shoeA, shoeRepository.getDefaultShoe()?.id)
+
+            // updateShoe on nonexistent id with isDefault = true must NOT wipe shoeA's default
+            shoeRepository.updateShoe(
+                ShoeEntity(
+                    id = 99_999L,
+                    name = "Ghost Shoe",
+                    isDefault = true,
+                    createdAtMs = 400L,
+                ),
+            )
+            assertEquals(shoeA, shoeRepository.getDefaultShoe()?.id)
+            assertTrue(shoeRepository.getShoeById(shoeA)!!.isDefault)
+
+            // setDefaultShoe on nonexistent id is a safe no-op
+            shoeRepository.setDefaultShoe(99_999L)
+            assertEquals(shoeA, shoeRepository.getDefaultShoe()?.id)
+
+            // Concurrent setDefaultShoe calls preserve at most one default shoe
+            val jobs = (1..20).map { i ->
+                async(Dispatchers.IO) {
+                    shoeRepository.setDefaultShoe(if (i % 2 == 0) shoeA else shoeB)
+                }
+            }
+            jobs.awaitAll()
+
+            val defaultsCount = shoeRepository.observeAllShoes().first().count { it.isDefault }
+            assertEquals(1, defaultsCount)
+        }
 }

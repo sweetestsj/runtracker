@@ -38,4 +38,17 @@ class DbEnumsTest {
         assertNull(PersonalRecordDistance.fromKey("100M"))
         assertNull(PersonalRecordDistance.fromKey(null))
     }
+
+    @Test
+    fun `DB enum parsers use Locale ROOT under Turkish locale`() {
+        val previousLocale = java.util.Locale.getDefault()
+        java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr-TR"))
+        try {
+            assertEquals(RunStatus.IN_PROGRESS, RunStatus.fromStorage("in_progress"))
+            assertEquals(RunType.INTERVALS, RunType.fromStorage("intervals"))
+            assertEquals(PersonalRecordDistance.DIST_1MI, PersonalRecordDistance.fromKey("1mi"))
+        } finally {
+            java.util.Locale.setDefault(previousLocale)
+        }
+    }
 }

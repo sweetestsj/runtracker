@@ -28,7 +28,16 @@ class RunRepository @Inject constructor(
 
     suspend fun updateRun(run: RunEntity) = runDao.update(run)
 
-    suspend fun deleteRunById(runId: Long) = runDao.deleteById(runId)
+    suspend fun deleteRunById(runId: Long) {
+        if (runId <= 0L) return
+        database.withTransaction {
+            val affectedDistanceKeys = personalRecordDao.getDistanceKeysForRun(runId)
+            runDao.deleteById(runId)
+            for (distanceKey in affectedDistanceKeys) {
+                recomputeBestForDistance(distanceKey)
+            }
+        }
+    }
 
     suspend fun getRunById(runId: Long): RunEntity? = runDao.getById(runId)
 
@@ -71,10 +80,12 @@ class RunRepository @Inject constructor(
         splitDao.observeByRunIdAndUnit(runId, unitType)
 
     suspend fun replaceSplits(runId: Long, splits: List<SplitEntity>) {
+        require(runId > 0L) { "runId must be positive" }
+        val normalizedSplits = splits.map { it.copy(runId = runId) }
         database.withTransaction {
             splitDao.deleteByRunId(runId)
-            if (splits.isNotEmpty()) {
-                splitDao.insertAll(splits)
+            if (normalizedSplits.isNotEmpty()) {
+                splitDao.insertAll(normalizedSplits)
             }
         }
     }
@@ -92,6 +103,7 @@ class RunRepository @Inject constructor(
         personalRecordDao.getByRunId(runId)
 
     suspend fun recordPersonalRecord(record: PersonalRecordEntity): Long {
+        require(record.runId > 0L) { "record.runId must be positive" }
         return database.withTransaction {
             if (record.isCurrentBest) {
                 personalRecordDao.clearCurrentBest(record.distanceKey)
@@ -105,19 +117,34 @@ class RunRepository @Inject constructor(
         splits: List<SplitEntity>,
         personalRecords: List<PersonalRecordEntity>,
     ) {
+        require(run.id > 0L) { "run.id must be positive" }
+        val normalizedSplits = splits.map { it.copy(runId = run.id) }
+        val normalizedRecords = personalRecords.map { it.copy(runId = run.id) }
         database.withTransaction {
             runDao.update(run)
             splitDao.deleteByRunId(run.id)
-            if (splits.isNotEmpty()) {
-                splitDao.insertAll(splits)
+            if (normalizedSplits.isNotEmpty()) {
+                splitDao.insertAll(normalizedSplits)
             }
+            val previousKeys = personalRecordDao.getDistanceKeysForRun(run.id)
             personalRecordDao.deleteByRunId(run.id)
-            for (record in personalRecords) {
-                if (record.isCurrentBest) {
-                    personalRecordDao.clearCurrentBest(record.distanceKey)
-                }
-                personalRecordDao.insert(record)
+            if (normalizedRecords.isNotEmpty()) {
+                personalRecordDao.insertAll(normalizedRecords)
             }
+            val affectedKeys = (previousKeys + normalizedRecords.map { it.distanceKey }).distinct()
+            for (distanceKey in affectedKeys) {
+                recomputeBestForDistance(distanceKey)
+            }
+        }
+    }
+
+    private suspend fun recomputeBestForDistance(distanceKey: String) {
+        val fastest = personalRecordDao.getFastestForDistance(distanceKey) ?: return
+        if (!fastest.isCurrentBest) {
+            personalRecordDao.clearCurrentBest(distanceKey)
+            personalRecordDao.markAsCurrentBest(fastest.id)
+        } else {
+            personalRecordDao.clearCurrentBestExcept(distanceKey, fastest.id)
         }
     }
 }

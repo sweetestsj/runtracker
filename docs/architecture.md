@@ -27,8 +27,8 @@ Canonical storage units: distances in meters (`Double`), elevations in meters (`
 - DAOs (`RunDao`, `TrackPointDao`, `SplitDao`, `ShoeDao`, `PersonalRecordDao`) and `RunTrackerDatabase` (version 1, `exportSchema = false`).
 
 ### Repositories (`data/repository/`)
-- `RunRepository`: Wraps `RunDao`, `TrackPointDao`, `SplitDao`, and `PersonalRecordDao` with atomic `withTransaction` writes for split replacement and `isCurrentBest` personal record promotion.
-- `ShoeRepository`: Wraps `ShoeDao` with atomic `setDefaultShoe` (rejecting retired shoes) and `observeAllShoesWithDistance` aggregating `initialDistanceMeters + SUM(completed runs)`.
+- `RunRepository`: Wraps `RunDao` (`OnConflictStrategy.ABORT` on insert), `TrackPointDao`, `SplitDao`, and `PersonalRecordDao` with atomic `withTransaction` writes, enforcing positive `runId` invariants, normalizing child `runId`s in `replaceSplits` / `saveCompletedRunArtifacts`, and recomputing `isCurrentBest` PRs deterministically (`durationMs ASC, achievedAtMs ASC, id ASC`) when runs or PRs are deleted or replaced.
+- `ShoeRepository`: Wraps `ShoeDao` (`OnConflictStrategy.ABORT` on insert) with atomic `setDefaultShoe` / `updateShoe` guards (rejecting retired shoes or nonexistent IDs without wiping existing defaults) and `observeAllShoesWithDistance` aggregating `initialDistanceMeters + SUM(completed runs)`.
 
 ### Preferences (`data/prefs/`)
 - `UserSettings.kt`: Pure-Kotlin settings model (`DistanceUnit`: `KM` default, `MILE`; `CueTriggerMode`: `DISTANCE` default, `TIME`, `OFF`) with exact spec defaults.

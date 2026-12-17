@@ -36,8 +36,9 @@ class ShoeRepository @Inject constructor(
             shoe
         }
         database.withTransaction {
-            shoeDao.update(normalized)
-            if (normalized.isDefault) {
+            if (normalized.id <= 0L) return@withTransaction
+            val updatedRows = shoeDao.update(normalized)
+            if (updatedRows > 0 && normalized.isDefault) {
                 shoeDao.setDefaultShoe(normalized.id)
             }
         }

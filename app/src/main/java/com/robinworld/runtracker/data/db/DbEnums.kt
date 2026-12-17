@@ -1,5 +1,7 @@
 package com.robinworld.runtracker.data.db
 
+import java.util.Locale
+
 enum class RunStatus {
     IN_PROGRESS,
     PAUSED,
@@ -7,7 +9,7 @@ enum class RunStatus {
 
     companion object {
         fun fromStorage(raw: String?): RunStatus {
-            val normalized = raw?.trim()?.uppercase() ?: return COMPLETED
+            val normalized = raw?.trim()?.uppercase(Locale.ROOT) ?: return COMPLETED
             return entries.firstOrNull { it.name == normalized } ?: COMPLETED
         }
     }
@@ -24,7 +26,7 @@ enum class RunType {
 
     companion object {
         fun fromStorage(raw: String?): RunType {
-            val normalized = raw?.trim()?.uppercase() ?: return EASY
+            val normalized = raw?.trim()?.uppercase(Locale.ROOT) ?: return EASY
             return entries.firstOrNull { it.name == normalized } ?: EASY
         }
     }
@@ -44,7 +46,7 @@ enum class PersonalRecordDistance(
 
     companion object {
         fun fromKey(raw: String?): PersonalRecordDistance? {
-            val normalized = raw?.trim()?.uppercase() ?: return null
+            val normalized = raw?.trim()?.uppercase(Locale.ROOT) ?: return null
             return entries.firstOrNull { it.key == normalized }
         }
     }

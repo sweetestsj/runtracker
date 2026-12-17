@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface RunDao {
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(run: RunEntity): Long
 
     @Update
@@ -28,32 +28,32 @@ interface RunDao {
     @Query("SELECT * FROM runs WHERE id = :runId")
     fun observeById(runId: Long): Flow<RunEntity?>
 
-    @Query("SELECT * FROM runs ORDER BY startedAtMs DESC")
+    @Query("SELECT * FROM runs ORDER BY startedAtMs DESC, id DESC")
     fun observeAll(): Flow<List<RunEntity>>
 
-    @Query("SELECT * FROM runs WHERE status = :status ORDER BY startedAtMs DESC")
+    @Query("SELECT * FROM runs WHERE status = :status ORDER BY startedAtMs DESC, id DESC")
     fun observeByStatus(status: RunStatus): Flow<List<RunEntity>>
 
     @Query(
         "SELECT * FROM runs WHERE status IN ('IN_PROGRESS', 'PAUSED') " +
-            "ORDER BY startedAtMs DESC LIMIT 1",
+            "ORDER BY startedAtMs DESC, id DESC LIMIT 1",
     )
     suspend fun getActiveRun(): RunEntity?
 
     @Query(
         "SELECT * FROM runs WHERE status IN ('IN_PROGRESS', 'PAUSED') " +
-            "ORDER BY startedAtMs DESC LIMIT 1",
+            "ORDER BY startedAtMs DESC, id DESC LIMIT 1",
     )
     fun observeActiveRun(): Flow<RunEntity?>
 
     @Query(
         "SELECT * FROM runs WHERE status = 'COMPLETED' " +
             "AND startedAtMs >= :fromMs AND startedAtMs <= :toMs " +
-            "ORDER BY startedAtMs DESC",
+            "ORDER BY startedAtMs DESC, id DESC",
     )
     fun observeCompletedInRange(fromMs: Long, toMs: Long): Flow<List<RunEntity>>
 
-    @Query("SELECT * FROM runs WHERE status = 'COMPLETED' ORDER BY startedAtMs ASC")
+    @Query("SELECT * FROM runs WHERE status = 'COMPLETED' ORDER BY startedAtMs ASC, id ASC")
     suspend fun getAllCompletedAscending(): List<RunEntity>
 
     @Query(

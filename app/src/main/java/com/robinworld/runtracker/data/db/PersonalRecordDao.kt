@@ -16,33 +16,52 @@ interface PersonalRecordDao {
 
     @Query(
         "SELECT * FROM personal_records WHERE isCurrentBest = 1 " +
-            "ORDER BY targetDistanceMeters ASC",
+            "ORDER BY targetDistanceMeters ASC, id ASC",
     )
     fun observeCurrentBests(): Flow<List<PersonalRecordEntity>>
 
     @Query(
         "SELECT * FROM personal_records " +
-            "WHERE distanceKey = :distanceKey AND isCurrentBest = 1 LIMIT 1",
+            "WHERE distanceKey = :distanceKey AND isCurrentBest = 1 " +
+            "ORDER BY durationMs ASC, achievedAtMs ASC, id ASC LIMIT 1",
     )
     suspend fun getCurrentBest(distanceKey: String): PersonalRecordEntity?
 
     @Query(
         "SELECT * FROM personal_records WHERE distanceKey = :distanceKey " +
-            "ORDER BY durationMs ASC, achievedAtMs ASC",
+            "ORDER BY durationMs ASC, achievedAtMs ASC, id ASC LIMIT 1",
+    )
+    suspend fun getFastestForDistance(distanceKey: String): PersonalRecordEntity?
+
+    @Query(
+        "SELECT * FROM personal_records WHERE distanceKey = :distanceKey " +
+            "ORDER BY durationMs ASC, achievedAtMs ASC, id ASC",
     )
     fun observeHistoryForDistance(distanceKey: String): Flow<List<PersonalRecordEntity>>
 
     @Query(
         "SELECT * FROM personal_records WHERE runId = :runId " +
-            "ORDER BY targetDistanceMeters ASC",
+            "ORDER BY targetDistanceMeters ASC, id ASC",
     )
     suspend fun getByRunId(runId: Long): List<PersonalRecordEntity>
+
+    @Query("SELECT DISTINCT distanceKey FROM personal_records WHERE runId = :runId")
+    suspend fun getDistanceKeysForRun(runId: Long): List<String>
 
     @Query(
         "UPDATE personal_records SET isCurrentBest = 0 " +
             "WHERE distanceKey = :distanceKey AND isCurrentBest = 1",
     )
     suspend fun clearCurrentBest(distanceKey: String)
+
+    @Query(
+        "UPDATE personal_records SET isCurrentBest = 0 " +
+            "WHERE distanceKey = :distanceKey AND isCurrentBest = 1 AND id != :keepId",
+    )
+    suspend fun clearCurrentBestExcept(distanceKey: String, keepId: Long)
+
+    @Query("UPDATE personal_records SET isCurrentBest = 1 WHERE id = :recordId")
+    suspend fun markAsCurrentBest(recordId: Long)
 
     @Query("DELETE FROM personal_records WHERE runId = :runId")
     suspend fun deleteByRunId(runId: Long)

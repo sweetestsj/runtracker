@@ -109,14 +109,14 @@ object UserSettingsMapper {
         if (!value.isFinite()) {
             return UserSettings.DEFAULT_AUTO_PAUSE_SPEED_THRESHOLD_MPS
         }
-        return value.coerceAtLeast(MIN_AUTO_PAUSE_SPEED_THRESHOLD_MPS)
+        return if (value <= MIN_AUTO_PAUSE_SPEED_THRESHOLD_MPS) 0.0f else value
     }
 
     fun sanitizeWeeklyDistanceGoalMeters(value: Double): Double {
         if (!value.isFinite()) {
             return UserSettings.DEFAULT_WEEKLY_DISTANCE_GOAL_METERS
         }
-        return value.coerceAtLeast(MIN_WEEKLY_DISTANCE_GOAL_METERS)
+        return if (value <= MIN_WEEKLY_DISTANCE_GOAL_METERS) 0.0 else value
     }
 
     fun sanitizeCueDistanceIntervalMeters(value: Int): Int {

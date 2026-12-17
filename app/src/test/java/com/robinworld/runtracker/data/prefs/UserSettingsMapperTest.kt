@@ -186,4 +186,53 @@ class UserSettingsMapperTest {
         assertEquals(1, sanitized.cueTimeIntervalSeconds)
         assertEquals(1.5f, sanitized.cueSpeechRate, 0.0f)
     }
+
+    @Test
+    fun `negative zero values normalize to positive zero for data class equality`() {
+        val fromMap = UserSettingsMapper.fromMap(
+            mapOf(
+                UserSettingsMapper.KEY_AUTO_PAUSE_SPEED_THRESHOLD_MPS to -0.0f,
+                UserSettingsMapper.KEY_WEEKLY_DISTANCE_GOAL_METERS to -0.0,
+            ),
+        )
+        assertEquals(
+            0,
+            java.lang.Float.floatToRawIntBits(fromMap.autoPauseSpeedThresholdMps),
+        )
+        assertEquals(
+            0L,
+            java.lang.Double.doubleToRawLongBits(fromMap.weeklyDistanceGoalMeters),
+        )
+
+        val sanitized = UserSettingsMapper.sanitize(
+            UserSettings(
+                autoPauseSpeedThresholdMps = -0.0f,
+                weeklyDistanceGoalMeters = -0.0,
+            ),
+        )
+        assertEquals(
+            UserSettings(autoPauseSpeedThresholdMps = 0.0f, weeklyDistanceGoalMeters = 0.0),
+            sanitized,
+        )
+        assertEquals(
+            0,
+            java.lang.Float.floatToRawIntBits(sanitized.autoPauseSpeedThresholdMps),
+        )
+        assertEquals(
+            0L,
+            java.lang.Double.doubleToRawLongBits(sanitized.weeklyDistanceGoalMeters),
+        )
+    }
+
+    @Test
+    fun `enum storage parsers use Locale ROOT under Turkish locale`() {
+        val previousLocale = java.util.Locale.getDefault()
+        java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr-TR"))
+        try {
+            assertEquals(DistanceUnit.MILE, DistanceUnit.fromStorage("mile"))
+            assertEquals(CueTriggerMode.TIME, CueTriggerMode.fromStorage("time"))
+        } finally {
+            java.util.Locale.setDefault(previousLocale)
+        }
+    }
 }
