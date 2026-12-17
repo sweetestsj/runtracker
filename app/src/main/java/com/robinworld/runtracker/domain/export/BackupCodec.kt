@@ -195,7 +195,7 @@ object BackupCodec {
         for ((index, item) in pointsArr.withIndex()) {
             val pt = decodeTrackPoint(item, runIds)
                 ?: return BackupParseResult.Error("Invalid trackPoint or broken runId FK at index $index")
-            if (pt.id > 0L && !seenPointIds.add(pt.id)) {
+            if (!seenPointIds.add(pt.id)) {
                 return BackupParseResult.Error("Duplicate trackPoint id ${pt.id}")
             }
             if (!seenSeqByRun.add(pt.runId to pt.sequenceIndex)) {
@@ -209,7 +209,7 @@ object BackupCodec {
         for ((index, item) in splitsArr.withIndex()) {
             val split = decodeSplit(item, runIds)
                 ?: return BackupParseResult.Error("Invalid split or broken runId FK at index $index")
-            if (split.id > 0L && !seenSplitIds.add(split.id)) {
+            if (!seenSplitIds.add(split.id)) {
                 return BackupParseResult.Error("Duplicate split id ${split.id}")
             }
             decodedSplits.add(split)
@@ -224,7 +224,7 @@ object BackupCodec {
             }
             if (result.skippedUnknownDistance) continue
             val pr = result.record!!
-            if (pr.id > 0L && !seenPrIds.add(pr.id)) {
+            if (!seenPrIds.add(pr.id)) {
                 return BackupParseResult.Error("Duplicate personalRecord id ${pr.id}")
             }
             decodedPrsRaw.add(pr)
@@ -454,7 +454,7 @@ object BackupCodec {
         validRunIds: Set<Long>,
     ): BackupTrackPoint? {
         val obj = (value as? JsonValue.Obj)?.fields ?: return null
-        val id = obj["id"]?.asLongOrNull()?.takeIf { it >= 0L } ?: return null
+        val id = obj["id"]?.asLongOrNull()?.takeIf { it > 0L } ?: return null
         val runId = obj["runId"]?.asLongOrNull()?.takeIf { it in validRunIds } ?: return null
         val sequenceIndex = obj["sequenceIndex"]?.asIntOrNull()?.takeIf { it >= 0 } ?: return null
         val segmentIndex = obj["segmentIndex"]?.asIntOrNull()?.takeIf { it >= 0 } ?: return null
@@ -495,7 +495,7 @@ object BackupCodec {
         validRunIds: Set<Long>,
     ): BackupSplit? {
         val obj = (value as? JsonValue.Obj)?.fields ?: return null
-        val id = obj["id"]?.asLongOrNull()?.takeIf { it >= 0L } ?: return null
+        val id = obj["id"]?.asLongOrNull()?.takeIf { it > 0L } ?: return null
         val runId = obj["runId"]?.asLongOrNull()?.takeIf { it in validRunIds } ?: return null
         val unitType = DistanceUnit.fromStorage(obj["unitType"]?.asOptionalStringOrNull())
         val splitNumber = obj["splitNumber"]?.asIntOrNull()?.takeIf { it >= 1 } ?: return null
@@ -537,7 +537,7 @@ object BackupCodec {
         validRunIds: Set<Long>,
     ): DecodedPrResult? {
         val obj = (value as? JsonValue.Obj)?.fields ?: return null
-        val id = obj["id"]?.asLongOrNull()?.takeIf { it >= 0L } ?: return null
+        val id = obj["id"]?.asLongOrNull()?.takeIf { it > 0L } ?: return null
         val runId = obj["runId"]?.asLongOrNull()?.takeIf { it in validRunIds } ?: return null
         val rawKey = obj["distanceKey"]?.asStringOrNull() ?: return null
         val prDist = PersonalRecordDistance.fromKey(rawKey)

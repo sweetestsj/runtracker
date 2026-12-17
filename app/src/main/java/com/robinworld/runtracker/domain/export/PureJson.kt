@@ -229,8 +229,15 @@ internal object PureJson {
                             't' -> sb.append('\t')
                             'u' -> {
                                 if (pos + 4 > src.length) return fail("Invalid \\u escape at position $pos")
+                                for (i in 0 until 4) {
+                                    val hexCh = src[pos + i]
+                                    val isHex = hexCh in '0'..'9' || hexCh in 'a'..'f' || hexCh in 'A'..'F'
+                                    if (!isHex) {
+                                        return fail("Invalid hex escape '\\u${src.substring(pos, pos + 4)}'")
+                                    }
+                                }
                                 val hex = src.substring(pos, pos + 4)
-                                val code = hex.toIntOrNull(16) ?: return fail("Invalid hex escape '\\u$hex'")
+                                val code = hex.toInt(16)
                                 sb.append(code.toChar())
                                 pos += 4
                             }

@@ -33,6 +33,7 @@ import com.robinworld.runtracker.domain.metrics.UnitFormatter
 import com.robinworld.runtracker.domain.tracking.RunFormatters
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.OutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
@@ -123,6 +124,7 @@ class RunDetailViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val mutationMutex = Mutex()
+    private val exportInFlight = AtomicBoolean(false)
     private val loadGen = AtomicLong(0L)
     private var loadJob: Job? = null
 
@@ -302,49 +304,54 @@ class RunDetailViewModel @Inject constructor(
     fun exportGpx(openOutputStream: () -> OutputStream?) {
         val targetRunId = currentRunId ?: return
         val targetGen = loadGen.get()
-        if (isExportingGpxState.value || isDeletedState.value) return
+        if (isDeletedState.value) return
+        if (!exportInFlight.compareAndSet(false, true)) return
 
         viewModelScope.launch {
-            mutationMutex.withLock {
-                if (loadGen.get() != targetGen || currentRunId != targetRunId || isDeletedState.value) {
-                    return@withLock
-                }
-                isExportingGpxState.value = true
-                errorMessageState.value = null
-                statusMessageState.value = null
-                try {
-                    val stream = openOutputStream()
-                    if (stream == null) {
+            try {
+                mutationMutex.withLock {
+                    if (loadGen.get() != targetGen || currentRunId != targetRunId || isDeletedState.value) {
+                        return@withLock
+                    }
+                    isExportingGpxState.value = true
+                    errorMessageState.value = null
+                    statusMessageState.value = null
+                    try {
+                        val stream = openOutputStream()
+                        if (stream == null) {
+                            if (loadGen.get() == targetGen && currentRunId == targetRunId) {
+                                errorMessageState.value = "Unable to open GPX destination file"
+                            }
+                            return@withLock
+                        }
+                        val result = stream.use { out ->
+                            backupRepository.exportRunGpx(targetRunId, out)
+                        }
+                        if (loadGen.get() != targetGen || currentRunId != targetRunId) {
+                            return@withLock
+                        }
+                        result
+                            .onSuccess { exported ->
+                                statusMessageState.value =
+                                    "GPX exported: ${exported.filename} (${exported.pointCount} points)"
+                            }
+                            .onFailure { err ->
+                                errorMessageState.value = err.message ?: "Failed to export GPX"
+                            }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
                         if (loadGen.get() == targetGen && currentRunId == targetRunId) {
-                            errorMessageState.value = "Unable to open GPX destination file"
+                            errorMessageState.value = t.message ?: "Failed to export GPX"
                         }
-                        return@withLock
-                    }
-                    val result = stream.use { out ->
-                        backupRepository.exportRunGpx(targetRunId, out)
-                    }
-                    if (loadGen.get() != targetGen || currentRunId != targetRunId) {
-                        return@withLock
-                    }
-                    result
-                        .onSuccess { exported ->
-                            statusMessageState.value =
-                                "GPX exported: ${exported.filename} (${exported.pointCount} points)"
+                    } finally {
+                        if (loadGen.get() == targetGen) {
+                            isExportingGpxState.value = false
                         }
-                        .onFailure { err ->
-                            errorMessageState.value = err.message ?: "Failed to export GPX"
-                        }
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (t: Throwable) {
-                    if (loadGen.get() == targetGen && currentRunId == targetRunId) {
-                        errorMessageState.value = t.message ?: "Failed to export GPX"
-                    }
-                } finally {
-                    if (loadGen.get() == targetGen) {
-                        isExportingGpxState.value = false
                     }
                 }
+            } finally {
+                exportInFlight.set(false)
             }
         }
     }

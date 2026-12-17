@@ -144,6 +144,8 @@ class BackupRepositoryTest {
 
         val missing = backupRepository.exportRunGpx(9999L, ByteArrayOutputStream())
         assertTrue(missing.isFailure)
+        assertTrue(backupRepository.exportRunGpx(0L, ByteArrayOutputStream()).isFailure)
+        assertTrue(backupRepository.exportRunGpx(-1L, ByteArrayOutputStream()).isFailure)
     }
 
     @Test
@@ -290,7 +292,7 @@ class BackupRepositoryTest {
         }.toByteArray()
         assertTrue(backupRepository.restoreFullBackupZip(ByteArrayInputStream(badPayloadZip)).isFailure)
 
-        // 4. Zip bomb / >50MB entry stream guard (streams >50MB zeros without allocating a 51MB array in RAM!)
+        // 4. Zip bomb / >50MB single-entry stream guard (streams >50MB without allocating 51MB in RAM!)
         val hugeZipFile = File(tempFolder.newFolder(), "huge.zip")
         ZipOutputStream(hugeZipFile.outputStream().buffered()).use { zos ->
             zos.putNextEntry(ZipEntry(BackupRepository.BACKUP_ENTRY_NAME))
@@ -303,7 +305,90 @@ class BackupRepositoryTest {
         val hugeResult = hugeZipFile.inputStream().buffered().use {
             backupRepository.restoreFullBackupZip(it)
         }
-        assertTrue("Expected oversized ZIP failure", hugeResult.isFailure)
+        assertTrue("Expected oversized single-entry ZIP failure", hugeResult.isFailure)
+
+        // 5. >64MB cumulative size across multiple <50MB entries (35MB + 35MB = 70MB > 64MB)
+        val cumulativeZipFile = File(tempFolder.newFolder(), "cumulative.zip")
+        ZipOutputStream(cumulativeZipFile.outputStream().buffered()).use { zos ->
+            val chunk = ByteArray(1024 * 1024) { 'b'.code.toByte() }
+            zos.putNextEntry(ZipEntry("filler1.bin"))
+            repeat(35) { zos.write(chunk) }
+            zos.closeEntry()
+
+            zos.putNextEntry(ZipEntry("filler2.bin"))
+            repeat(35) { zos.write(chunk) }
+            zos.closeEntry()
+        }
+        val cumulativeResult = cumulativeZipFile.inputStream().buffered().use {
+            backupRepository.restoreFullBackupZip(it)
+        }
+        assertTrue("Expected cumulative >64MB ZIP failure", cumulativeResult.isFailure)
+
+        // 6. ZIP path traversal entry ("../backup.json")
+        val traversalZip = ByteArrayOutputStream().apply {
+            ZipOutputStream(this).use { zos ->
+                zos.putNextEntry(ZipEntry("../backup.json"))
+                zos.write("{}".toByteArray())
+                zos.closeEntry()
+            }
+        }.toByteArray()
+        assertTrue(backupRepository.restoreFullBackupZip(ByteArrayInputStream(traversalZip)).isFailure)
+
+        // 7. >64 ZIP entries
+        val manyEntriesZip = ByteArrayOutputStream().apply {
+            ZipOutputStream(this).use { zos ->
+                repeat(65) { idx ->
+                    zos.putNextEntry(ZipEntry("entry_$idx.txt"))
+                    zos.write("x".toByteArray())
+                    zos.closeEntry()
+                }
+            }
+        }.toByteArray()
+        assertTrue(backupRepository.restoreFullBackupZip(ByteArrayInputStream(manyEntriesZip)).isFailure)
+
+        // 8. Duplicate backup.json entry ("backup.json" and "/backup.json")
+        val emptyBackupJson = """{"schemaVersion":1,"exportedAtMs":1,"shoes":[],"runs":[],"trackPoints":[],"splits":[],"personalRecords":[],"userSettings":{}}"""
+        val dupEntryZip = ByteArrayOutputStream().apply {
+            ZipOutputStream(this).use { zos ->
+                zos.putNextEntry(ZipEntry("backup.json"))
+                zos.write(emptyBackupJson.toByteArray())
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("/backup.json"))
+                zos.write(emptyBackupJson.toByteArray())
+                zos.closeEntry()
+            }
+        }.toByteArray()
+        assertTrue(backupRepository.restoreFullBackupZip(ByteArrayInputStream(dupEntryZip)).isFailure)
+
+        // 9. Corrupted JSON inside valid ZIP
+        val corruptJsonZip = ByteArrayOutputStream().apply {
+            ZipOutputStream(this).use { zos ->
+                zos.putNextEntry(ZipEntry(BackupRepository.BACKUP_ENTRY_NAME))
+                zos.write("{corrupt json".toByteArray())
+                zos.closeEntry()
+            }
+        }.toByteArray()
+        assertTrue(backupRepository.restoreFullBackupZip(ByteArrayInputStream(corruptJsonZip)).isFailure)
+
+        // 10. Rejection of id=0 child rows (no silent drop/overwrite)
+        val zeroChildIdPayloads = listOf(
+            // trackPoint id = 0 mixed with id = 1
+            """{"schemaVersion":1,"exportedAtMs":1,"shoes":[],"runs":[{"id":1,"status":"COMPLETED","title":"R","notes":"","runType":"EASY","startedAtMs":100,"endedAtMs":200,"elapsedTimeMs":100,"movingTimeMs":100,"distanceMeters":500.0,"elevationGainMeters":0.0,"elevationLossMeters":0.0}],"trackPoints":[{"id":0,"runId":1,"sequenceIndex":0,"segmentIndex":0,"timestampMs":100,"latitude":37.0,"longitude":-122.0,"cumulativeDistanceMeters":0.0,"isMoving":true},{"id":1,"runId":1,"sequenceIndex":1,"segmentIndex":0,"timestampMs":110,"latitude":37.1,"longitude":-122.1,"cumulativeDistanceMeters":100.0,"isMoving":true}],"splits":[],"personalRecords":[],"userSettings":{}}""",
+            // split id = 0
+            """{"schemaVersion":1,"exportedAtMs":1,"shoes":[],"runs":[{"id":1,"status":"COMPLETED","title":"R","notes":"","runType":"EASY","startedAtMs":100,"endedAtMs":200,"elapsedTimeMs":100,"movingTimeMs":100,"distanceMeters":500.0,"elevationGainMeters":0.0,"elevationLossMeters":0.0}],"trackPoints":[],"splits":[{"id":0,"runId":1,"unitType":"KM","splitNumber":1,"distanceMeters":500.0,"durationMs":100,"elevationGainMeters":0.0,"elevationLossMeters":0.0}],"personalRecords":[],"userSettings":{}}""",
+            // personalRecord id = 0
+            """{"schemaVersion":1,"exportedAtMs":1,"shoes":[],"runs":[{"id":1,"status":"COMPLETED","title":"R","notes":"","runType":"EASY","startedAtMs":100,"endedAtMs":200,"elapsedTimeMs":100,"movingTimeMs":100,"distanceMeters":500.0,"elevationGainMeters":0.0,"elevationLossMeters":0.0}],"trackPoints":[],"splits":[],"personalRecords":[{"id":0,"distanceKey":"5K","targetDistanceMeters":5000.0,"runId":1,"durationMs":1200000,"achievedAtMs":200,"startPointIndex":0,"endPointIndex":1,"isCurrentBest":true}],"userSettings":{}}""",
+        )
+        zeroChildIdPayloads.forEach { badChildJson ->
+            val zipBytes = ByteArrayOutputStream().apply {
+                ZipOutputStream(this).use { zos ->
+                    zos.putNextEntry(ZipEntry(BackupRepository.BACKUP_ENTRY_NAME))
+                    zos.write(badChildJson.toByteArray())
+                    zos.closeEntry()
+                }
+            }.toByteArray()
+            assertTrue(backupRepository.restoreFullBackupZip(ByteArrayInputStream(zipBytes)).isFailure)
+        }
 
         // Existing DB & DataStore MUST remain completely intact!
         assertEquals(listOf(existingRun), db.runDao().getAll().map { it.id })

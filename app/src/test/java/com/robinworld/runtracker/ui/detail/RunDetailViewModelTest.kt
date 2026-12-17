@@ -29,6 +29,11 @@ import com.robinworld.runtracker.service.Clock
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -57,6 +62,36 @@ class RunDetailViewModelTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
 
+    private class GatedExecutor(
+        private val delegate: ExecutorService,
+    ) : Executor {
+        @Volatile
+        private var pendingGate: Pair<CountDownLatch, CountDownLatch>? = null
+
+        fun armNextGate(): Pair<CountDownLatch, CountDownLatch> {
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            pendingGate = entered to release
+            return entered to release
+        }
+
+        override fun execute(command: Runnable) {
+            val gate = pendingGate
+            if (gate != null) {
+                pendingGate = null
+                delegate.execute {
+                    gate.first.countDown()
+                    gate.second.await(5, TimeUnit.SECONDS)
+                    command.run()
+                }
+            } else {
+                delegate.execute(command)
+            }
+        }
+    }
+
+    private lateinit var queryExecutorDelegate: ExecutorService
+    private lateinit var queryExecutor: GatedExecutor
     private lateinit var db: RunTrackerDatabase
     private lateinit var runRepository: RunRepository
     private lateinit var shoeRepository: ShoeRepository
@@ -71,8 +106,11 @@ class RunDetailViewModelTest {
     @Before
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        queryExecutorDelegate = Executors.newSingleThreadExecutor()
+        queryExecutor = GatedExecutor(queryExecutorDelegate)
         db = Room.inMemoryDatabaseBuilder(context, RunTrackerDatabase::class.java)
             .allowMainThreadQueries()
+            .setQueryExecutor(queryExecutor)
             .build()
         runRepository = RunRepository(
             database = db,
@@ -109,6 +147,7 @@ class RunDetailViewModelTest {
     fun tearDown() {
         dataStoreScope.cancel()
         db.close()
+        queryExecutorDelegate.shutdownNow()
     }
 
     private fun awaitOnMain(timeoutMs: Long = 5_000L, predicate: () -> Boolean) {
@@ -342,6 +381,56 @@ class RunDetailViewModelTest {
             vm.exportGpx { null }
             awaitOnMain { !vm.uiState.value.isExportingGpx && vm.uiState.value.errorMessage != null }
             vm.clearError()
+
+            // Concurrent exportGpx double-tap while first export is actively in flight must be rejected cleanly
+            val enteredExport = java.util.concurrent.CountDownLatch(1)
+            val allowExportFinish = java.util.concurrent.CountDownLatch(1)
+            val firstGpxOut = ByteArrayOutputStream()
+            val blockingGpxOut = object : java.io.OutputStream() {
+                override fun write(b: Int) {
+                    enteredExport.countDown()
+                    allowExportFinish.await()
+                    firstGpxOut.write(b)
+                }
+
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    enteredExport.countDown()
+                    allowExportFinish.await()
+                    firstGpxOut.write(b, off, len)
+                }
+            }
+            val secondGpxOut = ByteArrayOutputStream()
+
+            vm.exportGpx { blockingGpxOut }
+            assertTrue(enteredExport.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            vm.exportGpx { secondGpxOut }
+            allowExportFinish.countDown()
+            awaitOnMain { !vm.uiState.value.isExportingGpx && vm.uiState.value.statusMessage != null }
+            assertTrue(firstGpxOut.size() > 0)
+            assertEquals(0, secondGpxOut.size())
+            vm.clearStatus()
+
+            // Concurrent exportGpx double-tap while updateMetadata holds mutationMutex must also reject duplicate export!
+            val queuedExport1 = ByteArrayOutputStream()
+            val queuedExport2 = ByteArrayOutputStream()
+            val (enteredMetaQuery, releaseMetaQuery) = queryExecutor.armNextGate()
+            try {
+                vm.updateMetadata("Held Mutex Title", "Strong negative split", RunType.RACE, shoe2)
+                assertTrue(enteredMetaQuery.await(3, TimeUnit.SECONDS))
+                vm.exportGpx { queuedExport1 }
+                vm.exportGpx { queuedExport2 }
+            } finally {
+                releaseMetaQuery.countDown()
+            }
+            awaitOnMain {
+                !vm.uiState.value.isSavingMetadata &&
+                    !vm.uiState.value.isExportingGpx &&
+                    vm.uiState.value.statusMessage != null &&
+                    (vm.uiState.value.loadState as? RunDetailLoadState.Ready)?.content?.displayTitle == "Held Mutex Title"
+            }
+            assertTrue(queuedExport1.size() > 0)
+            assertEquals(0, queuedExport2.size())
+            vm.clearStatus()
 
             val shoesBeforeDelete = shoeRepository.observeAllShoesWithDistance().first()
             assertEquals(1_700.0, shoesBeforeDelete.first { it.shoe.id == shoe2 }.totalDistanceMeters, 0.01)

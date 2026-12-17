@@ -128,4 +128,51 @@ class GpxSerializerTest {
         assertTrue(longName.endsWith("_20250410.gpx"))
         assertTrue(longName.length <= 65)
     }
+
+    @Test
+    fun `handles CDATA terminator escaping valid surrogate pairs empty or invalid tracks non-contiguous segments and timestamp clamping`() {
+        val ms = LocalDate.of(2025, 4, 10).atTime(8, 0).toInstant(ZoneOffset.UTC).toEpochMilli()
+
+        // 1. ]]> escaping & valid surrogate pair (\uD83C\uDFC3) + non-contiguous segments (0, 2, 5 with invalid segment 1)
+        val gpxSegments = GpxSerializer.serialize(
+            run = GpxRunInput(
+                title = "Run \uD83C\uDFC3 ]]> End",
+                notes = "Finish ]]> strong \uD83C\uDFC3",
+                runType = RunType.INTERVALS,
+                startedAtMs = ms,
+            ),
+            trackPoints = listOf(
+                GpxTrackPointInput(segmentIndex = 0, timestampMs = ms, latitude = 37.77, longitude = -122.42, altitudeMeters = 10.0),
+                // Segment 1 contains only invalid coordinates -> must NOT emit empty <trkseg>!
+                GpxTrackPointInput(segmentIndex = 1, timestampMs = ms + 1000L, latitude = Double.NaN, longitude = -122.42),
+                GpxTrackPointInput(segmentIndex = 2, timestampMs = ms + 2000L, latitude = 37.78, longitude = -122.41),
+                GpxTrackPointInput(segmentIndex = 5, timestampMs = ms + 3000L, latitude = 37.79, longitude = -122.40),
+            ),
+        )
+        assertTrue(gpxSegments.contains("]]&gt;"))
+        assertFalse(gpxSegments.contains("]]>"))
+        val segDoc = parseXml(gpxSegments)
+        val segTrk = segDoc.documentElement.getElementsByTagName("trk").item(0) as Element
+        assertEquals("Run \uD83C\uDFC3 ]]> End", segTrk.getElementsByTagName("name").item(0).textContent)
+        assertEquals("Finish ]]> strong \uD83C\uDFC3", segTrk.getElementsByTagName("desc").item(0).textContent)
+        assertEquals(3, segTrk.getElementsByTagName("trkseg").length)
+
+        // 2. Empty & all-invalid trackPoints produce 0 <trkseg> blocks; blank title & extreme timestamps clamp safely
+        val minTimeGpx = GpxSerializer.serialize(
+            run = GpxRunInput(title = "  \t\n ", notes = "", runType = RunType.EASY, startedAtMs = Long.MIN_VALUE),
+            trackPoints = emptyList(),
+        )
+        val minDoc = parseXml(minTimeGpx)
+        assertEquals("1970-01-01T00:00:00Z", minDoc.documentElement.getElementsByTagName("time").item(0).textContent)
+        assertTrue(minDoc.documentElement.getElementsByTagName("name").item(0).textContent.isNotBlank())
+        assertEquals(0, minDoc.documentElement.getElementsByTagName("trkseg").length)
+
+        val maxTimeGpx = GpxSerializer.serialize(
+            run = GpxRunInput(title = "", runType = RunType.RECOVERY, startedAtMs = Long.MAX_VALUE),
+            trackPoints = listOf(GpxTrackPointInput(0, Long.MAX_VALUE, -91.0, 0.0)),
+        )
+        val maxDoc = parseXml(maxTimeGpx)
+        assertEquals("2100-01-01T00:00:00Z", maxDoc.documentElement.getElementsByTagName("time").item(0).textContent)
+        assertEquals(0, maxDoc.documentElement.getElementsByTagName("trkseg").length)
+    }
 }

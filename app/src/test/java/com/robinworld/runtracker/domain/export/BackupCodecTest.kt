@@ -325,4 +325,138 @@ class BackupCodecTest {
         assertEquals(UserSettings.DEFAULT_THRESHOLD_PACE_SEC_PER_KM, payload.userSettings.thresholdPaceSecPerKm, 0.01)
         assertEquals(1.5f, payload.userSettings.cueSpeechRate, 0.001f)
     }
+
+    @Test
+    fun `rejects truncated strings invalid unicode escapes unescaped control chars NaN Infinity negative schemaVersion broken FKs and duplicate or zero IDs`() {
+        val invalidPayloads = listOf(
+            // Truncated string literal
+            """{"schemaVersion":1,"exportedAtMs":1,"shoes":[{"id":1,"name":"unterminated""",
+            // Invalid \uXXXX unicode escapes (short, non-hex, signed + / -)
+            """{"schemaVersion":1,"exportedAtMs":1,"shoes":[{"id":1,"name":"bad\u12","brand":"","initialDistanceMeters":0.0,"maxDistanceMeters":650000.0,"isDefault":false,"isRetired":false,"createdAtMs":1}],"runs":[],"trackPoints":[],"splits":[],"personalRecords":[],"userSettings":{}}""",
+            """{"schemaVersion":1,"exportedAtMs":1,"shoes":[{"id":1,"name":"bad\u12XZ","brand":"","initialDistanceMeters":0.0,"maxDistanceMeters":650000.0,"isDefault":false,"isRetired":false,"createdAtMs":1}],"runs":[],"trackPoints":[],"splits":[],"personalRecords":[],"userSettings":{}}""",
+            """{"schemaVersion":1,"exportedAtMs":1,"shoes":[{"id":1,"name":"bad\u+041","brand":"","initialDistanceMeters":0.0,"maxDistanceMeters":650000.0,"isDefault":false,"isRetired":false,"createdAtMs":1}],"runs":[],"trackPoints":[],"splits":[],"personalRecords":[],"userSettings":{}}""",
+            """{"schemaVersion":1,"exportedAtMs":1,"shoes":[{"id":1,"name":"bad\u-001","brand":"","initialDistanceMeters":0.0,"maxDistanceMeters":650000.0,"isDefault":false,"isRetired":false,"createdAtMs":1}],"runs":[],"trackPoints":[],"splits":[],"personalRecords":[],"userSettings":{}}""",
+            // Unescaped control char inside string
+            "{\"schemaVersion\":1,\"exportedAtMs\":1,\"shoes\":[{\"id\":1,\"name\":\"bad\u0007name\",\"brand\":\"\",\"initialDistanceMeters\":0.0,\"maxDistanceMeters\":650000.0,\"isDefault\":false,\"isRetired\":false,\"createdAtMs\":1}],\"runs\":[],\"trackPoints\":[],\"splits\":[],\"personalRecords\":[],\"userSettings\":{}}",
+            // Unquoted NaN / Infinity / -Infinity literals
+            """{"schemaVersion":1,"exportedAtMs":1,"shoes":[],"runs":[{"id":1,"status":"COMPLETED","title":"R","notes":"","runType":"EASY","startedAtMs":100,"endedAtMs":200,"elapsedTimeMs":100,"movingTimeMs":100,"distanceMeters":NaN,"elevationGainMeters":0.0,"elevationLossMeters":0.0}],"trackPoints":[],"splits":[],"personalRecords":[],"userSettings":{}}""",
+            """{"schemaVersion":1,"exportedAtMs":1,"shoes":[],"runs":[{"id":1,"status":"COMPLETED","title":"R","notes":"","runType":"EASY","startedAtMs":100,"endedAtMs":200,"elapsedTimeMs":100,"movingTimeMs":100,"distanceMeters":Infinity,"elevationGainMeters":0.0,"elevationLossMeters":0.0}],"trackPoints":[],"splits":[],"personalRecords":[],"userSettings":{}}""",
+            """{"schemaVersion":1,"exportedAtMs":1,"shoes":[],"runs":[{"id":1,"status":"COMPLETED","title":"R","notes":"","runType":"EASY","startedAtMs":100,"endedAtMs":200,"elapsedTimeMs":100,"movingTimeMs":100,"distanceMeters":-Infinity,"elevationGainMeters":0.0,"elevationLossMeters":0.0}],"trackPoints":[],"splits":[],"personalRecords":[],"userSettings":{}}""",
+            // Negative schemaVersion
+            """{"schemaVersion":-1,"exportedAtMs":1,"shoes":[],"runs":[],"trackPoints":[],"splits":[],"personalRecords":[],"userSettings":{}}""",
+            // Broken split.runId FK
+            """{"schemaVersion":1,"exportedAtMs":1,"shoes":[],"runs":[],"trackPoints":[],"splits":[{"id":1,"runId":999,"unitType":"KM","splitNumber":1,"distanceMeters":1000.0,"durationMs":300000,"elevationGainMeters":0.0,"elevationLossMeters":0.0}],"personalRecords":[],"userSettings":{}}""",
+            // Broken personalRecord.runId FK
+            """{"schemaVersion":1,"exportedAtMs":1,"shoes":[],"runs":[],"trackPoints":[],"splits":[],"personalRecords":[{"id":1,"distanceKey":"5K","targetDistanceMeters":5000.0,"runId":999,"durationMs":1200000,"achievedAtMs":200,"startPointIndex":0,"endPointIndex":1,"isCurrentBest":true}],"userSettings":{}}""",
+            // Duplicate shoe id
+            """{"schemaVersion":1,"exportedAtMs":1,"shoes":[{"id":1,"name":"A","brand":"","initialDistanceMeters":0.0,"maxDistanceMeters":650000.0,"isDefault":false,"isRetired":false,"createdAtMs":1},{"id":1,"name":"B","brand":"","initialDistanceMeters":0.0,"maxDistanceMeters":650000.0,"isDefault":false,"isRetired":false,"createdAtMs":2}],"runs":[],"trackPoints":[],"splits":[],"personalRecords":[],"userSettings":{}}""",
+            // Duplicate run id
+            """{"schemaVersion":1,"exportedAtMs":1,"shoes":[],"runs":[{"id":1,"status":"COMPLETED","title":"R1","notes":"","runType":"EASY","startedAtMs":100,"endedAtMs":200,"elapsedTimeMs":100,"movingTimeMs":100,"distanceMeters":100.0,"elevationGainMeters":0.0,"elevationLossMeters":0.0},{"id":1,"status":"COMPLETED","title":"R2","notes":"","runType":"EASY","startedAtMs":100,"endedAtMs":200,"elapsedTimeMs":100,"movingTimeMs":100,"distanceMeters":100.0,"elevationGainMeters":0.0,"elevationLossMeters":0.0}],"trackPoints":[],"splits":[],"personalRecords":[],"userSettings":{}}""",
+            // Duplicate trackPoint id
+            """{"schemaVersion":1,"exportedAtMs":1,"shoes":[],"runs":[{"id":1,"status":"COMPLETED","title":"R","notes":"","runType":"EASY","startedAtMs":100,"endedAtMs":200,"elapsedTimeMs":100,"movingTimeMs":100,"distanceMeters":100.0,"elevationGainMeters":0.0,"elevationLossMeters":0.0}],"trackPoints":[{"id":5,"runId":1,"sequenceIndex":0,"segmentIndex":0,"timestampMs":100,"latitude":37.0,"longitude":-122.0,"cumulativeDistanceMeters":0.0,"isMoving":true},{"id":5,"runId":1,"sequenceIndex":1,"segmentIndex":0,"timestampMs":110,"latitude":37.1,"longitude":-122.1,"cumulativeDistanceMeters":100.0,"isMoving":true}],"splits":[],"personalRecords":[],"userSettings":{}}""",
+            // Duplicate split id
+            """{"schemaVersion":1,"exportedAtMs":1,"shoes":[],"runs":[{"id":1,"status":"COMPLETED","title":"R","notes":"","runType":"EASY","startedAtMs":100,"endedAtMs":200,"elapsedTimeMs":100,"movingTimeMs":100,"distanceMeters":100.0,"elevationGainMeters":0.0,"elevationLossMeters":0.0}],"trackPoints":[],"splits":[{"id":7,"runId":1,"unitType":"KM","splitNumber":1,"distanceMeters":500.0,"durationMs":100,"elevationGainMeters":0.0,"elevationLossMeters":0.0},{"id":7,"runId":1,"unitType":"KM","splitNumber":2,"distanceMeters":500.0,"durationMs":100,"elevationGainMeters":0.0,"elevationLossMeters":0.0}],"personalRecords":[],"userSettings":{}}""",
+            // Duplicate personalRecord id
+            """{"schemaVersion":1,"exportedAtMs":1,"shoes":[],"runs":[{"id":1,"status":"COMPLETED","title":"R","notes":"","runType":"EASY","startedAtMs":100,"endedAtMs":200,"elapsedTimeMs":100,"movingTimeMs":100,"distanceMeters":100.0,"elevationGainMeters":0.0,"elevationLossMeters":0.0}],"trackPoints":[],"splits":[],"personalRecords":[{"id":9,"distanceKey":"1K","targetDistanceMeters":1000.0,"runId":1,"durationMs":240000,"achievedAtMs":200,"startPointIndex":0,"endPointIndex":1,"isCurrentBest":true},{"id":9,"distanceKey":"5K","targetDistanceMeters":5000.0,"runId":1,"durationMs":1200000,"achievedAtMs":200,"startPointIndex":0,"endPointIndex":1,"isCurrentBest":true}],"userSettings":{}}""",
+            // Zero IDs across child tables (must reject id=0 to prevent SQLite autoGenerate PK collision)
+            """{"schemaVersion":1,"exportedAtMs":1,"shoes":[],"runs":[{"id":1,"status":"COMPLETED","title":"R","notes":"","runType":"EASY","startedAtMs":100,"endedAtMs":200,"elapsedTimeMs":100,"movingTimeMs":100,"distanceMeters":100.0,"elevationGainMeters":0.0,"elevationLossMeters":0.0}],"trackPoints":[{"id":0,"runId":1,"sequenceIndex":0,"segmentIndex":0,"timestampMs":100,"latitude":37.0,"longitude":-122.0,"cumulativeDistanceMeters":0.0,"isMoving":true}],"splits":[],"personalRecords":[],"userSettings":{}}""",
+            """{"schemaVersion":1,"exportedAtMs":1,"shoes":[],"runs":[{"id":1,"status":"COMPLETED","title":"R","notes":"","runType":"EASY","startedAtMs":100,"endedAtMs":200,"elapsedTimeMs":100,"movingTimeMs":100,"distanceMeters":100.0,"elevationGainMeters":0.0,"elevationLossMeters":0.0}],"trackPoints":[],"splits":[{"id":0,"runId":1,"unitType":"KM","splitNumber":1,"distanceMeters":500.0,"durationMs":100,"elevationGainMeters":0.0,"elevationLossMeters":0.0}],"personalRecords":[],"userSettings":{}}""",
+            """{"schemaVersion":1,"exportedAtMs":1,"shoes":[],"runs":[{"id":1,"status":"COMPLETED","title":"R","notes":"","runType":"EASY","startedAtMs":100,"endedAtMs":200,"elapsedTimeMs":100,"movingTimeMs":100,"distanceMeters":100.0,"elevationGainMeters":0.0,"elevationLossMeters":0.0}],"trackPoints":[],"splits":[],"personalRecords":[{"id":0,"distanceKey":"5K","targetDistanceMeters":5000.0,"runId":1,"durationMs":1200000,"achievedAtMs":200,"startPointIndex":0,"endPointIndex":1,"isCurrentBest":true}],"userSettings":{}}""",
+        )
+        invalidPayloads.forEach { bad ->
+            val res = BackupCodec.decode(bad)
+            assertTrue("Expected Error for payload: $bad", res is BackupParseResult.Error)
+        }
+    }
+
+    @Test
+    fun `normalizes negative zero across Run TrackPoint Split UserSettings and handles duplicate JSON keys`() {
+        val json = """
+            {
+              "schemaVersion": 1,
+              "exportedAtMs": 1000,
+              "exportedAtMs": 2000,
+              "shoes": [],
+              "runs": [
+                {
+                  "id": 1,
+                  "status": "COMPLETED",
+                  "title": "First",
+                  "title": "Updated",
+                  "notes": "",
+                  "runType": "EASY",
+                  "startedAtMs": 100,
+                  "endedAtMs": 200,
+                  "elapsedTimeMs": 100,
+                  "movingTimeMs": 100,
+                  "distanceMeters": -0.0,
+                  "elevationGainMeters": -0.0,
+                  "elevationLossMeters": -0.0,
+                  "rtss": -0.0
+                }
+              ],
+              "trackPoints": [
+                {
+                  "id": 10,
+                  "runId": 1,
+                  "sequenceIndex": 0,
+                  "segmentIndex": 0,
+                  "timestampMs": 100,
+                  "latitude": -0.0,
+                  "longitude": -0.0,
+                  "altitudeMeters": -0.0,
+                  "accuracyMeters": -0.0,
+                  "speedMps": -0.0,
+                  "cumulativeDistanceMeters": -0.0,
+                  "isMoving": true
+                }
+              ],
+              "splits": [
+                {
+                  "id": 20,
+                  "runId": 1,
+                  "unitType": "KM",
+                  "splitNumber": 1,
+                  "distanceMeters": -0.0,
+                  "durationMs": 0,
+                  "elevationGainMeters": -0.0,
+                  "elevationLossMeters": -0.0
+                }
+              ],
+              "personalRecords": [],
+              "userSettings": {
+                "auto_pause_speed_threshold_mps": -0.0,
+                "weekly_distance_goal_meters": -0.0
+              }
+            }
+        """.trimIndent()
+
+        val res = BackupCodec.decode(json)
+        assertTrue(res is BackupParseResult.Success)
+        val payload = (res as BackupParseResult.Success).payload
+        assertEquals(2000L, payload.exportedAtMs)
+        assertEquals("Updated", payload.runs.single().title)
+
+        val run = payload.runs.single()
+        assertEquals(0L, java.lang.Double.doubleToRawLongBits(run.distanceMeters))
+        assertEquals(0L, java.lang.Double.doubleToRawLongBits(run.elevationGainMeters))
+        assertEquals(0L, java.lang.Double.doubleToRawLongBits(run.elevationLossMeters))
+        assertEquals(0L, java.lang.Double.doubleToRawLongBits(run.rtss!!))
+
+        val pt = payload.trackPoints.single()
+        assertEquals(0L, java.lang.Double.doubleToRawLongBits(pt.latitude))
+        assertEquals(0L, java.lang.Double.doubleToRawLongBits(pt.longitude))
+        assertEquals(0L, java.lang.Double.doubleToRawLongBits(pt.altitudeMeters!!))
+        assertEquals(0, java.lang.Float.floatToRawIntBits(pt.accuracyMeters!!))
+        assertEquals(0, java.lang.Float.floatToRawIntBits(pt.speedMps!!))
+        assertEquals(0L, java.lang.Double.doubleToRawLongBits(pt.cumulativeDistanceMeters))
+
+        val split = payload.splits.single()
+        assertEquals(0L, java.lang.Double.doubleToRawLongBits(split.distanceMeters))
+        assertEquals(0L, java.lang.Double.doubleToRawLongBits(split.elevationGainMeters))
+        assertEquals(0L, java.lang.Double.doubleToRawLongBits(split.elevationLossMeters))
+
+        assertEquals(0, java.lang.Float.floatToRawIntBits(payload.userSettings.autoPauseSpeedThresholdMps))
+        assertEquals(0L, java.lang.Double.doubleToRawLongBits(payload.userSettings.weeklyDistanceGoalMeters))
+    }
 }
