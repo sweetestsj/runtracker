@@ -13,6 +13,9 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.robinworld.runtracker.data.prefs.CueTriggerMode
 import com.robinworld.runtracker.data.prefs.UserSettingsRepository
@@ -84,6 +87,7 @@ class AudioCueSettingsTest {
     private lateinit var repo: UserSettingsRepository
     private lateinit var fakeTts: FakeTtsEngine
     private lateinit var speaker: VoiceCueSpeaker
+    private lateinit var viewModelStore: ViewModelStore
     private lateinit var viewModel: AudioCueSettingsViewModel
 
     @Before
@@ -98,11 +102,19 @@ class AudioCueSettingsTest {
         repo = UserSettingsRepository(dataStore)
         fakeTts = FakeTtsEngine()
         speaker = VoiceCueSpeaker(fakeTts, NoopFocusController())
-        viewModel = AudioCueSettingsViewModel(repo, speaker)
+        viewModelStore = ViewModelStore()
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return AudioCueSettingsViewModel(repo, speaker) as T
+            }
+        }
+        viewModel = ViewModelProvider(viewModelStore, factory)[AudioCueSettingsViewModel::class.java]
     }
 
     @After
     fun tearDown() {
+        viewModelStore.clear()
         dataStoreScope.cancel()
     }
 
@@ -147,8 +159,9 @@ class AudioCueSettingsTest {
         composeRule.onNodeWithTag("cue_distance_preset_250").performScrollTo().performClick()
         composeRule.waitUntil(3_000L) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            runBlocking { repo.settings.first().cueDistanceIntervalMeters == 250 }
+            viewModel.uiState.value.settingsOrNull?.cueDistanceIntervalMeters == 250
         }
+        assertEquals(250, runBlocking { repo.settings.first().cueDistanceIntervalMeters })
 
         // Invalid custom distance ("0") shows validation error and does NOT overwrite 250m
         composeRule.onNodeWithTag("cue_custom_distance_input").performScrollTo().performTextReplacement("0")
@@ -159,27 +172,30 @@ class AudioCueSettingsTest {
         composeRule.onNodeWithTag("cue_custom_distance_input").performTextReplacement("750")
         composeRule.waitUntil(3_000L) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            runBlocking { repo.settings.first().cueDistanceIntervalMeters == 750 }
+            viewModel.uiState.value.settingsOrNull?.cueDistanceIntervalMeters == 750
         }
+        assertEquals(750, runBlocking { repo.settings.first().cueDistanceIntervalMeters })
 
         // Switch to TIME mode and click 60s preset
         composeRule.onNodeWithTag("cue_mode_time").performScrollTo().performClick()
         composeRule.waitUntil(3_000L) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            runBlocking { repo.settings.first().cueTriggerMode == CueTriggerMode.TIME }
+            viewModel.uiState.value.settingsOrNull?.cueTriggerMode == CueTriggerMode.TIME
         }
         composeRule.onNodeWithTag("cue_time_preset_60").performScrollTo().performClick()
         composeRule.waitUntil(3_000L) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            runBlocking { repo.settings.first().cueTimeIntervalSeconds == 60 }
+            viewModel.uiState.value.settingsOrNull?.cueTimeIntervalSeconds == 60
         }
+        assertEquals(60, runBlocking { repo.settings.first().cueTimeIntervalSeconds })
 
         // Toggle Current Pace ON
         composeRule.onNodeWithTag("cue_field_current_pace").performScrollTo().performClick()
         composeRule.waitUntil(3_000L) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            runBlocking { repo.settings.first().cueSpeakCurrentPace }
+            viewModel.uiState.value.settingsOrNull?.cueSpeakCurrentPace == true
         }
+        assertTrue(runBlocking { repo.settings.first().cueSpeakCurrentPace })
 
         // Test Cue button speaks formatted phrase via VoiceCueSpeaker and displays preview card
         composeRule.onNodeWithTag("cue_test_button").performScrollTo().performClick()
@@ -191,7 +207,7 @@ class AudioCueSettingsTest {
         composeRule.onNodeWithTag("audio_cue_master_switch").performScrollTo().performClick()
         composeRule.waitUntil(3_000L) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            runBlocking { !repo.settings.first().audioCuesEnabled }
+            viewModel.uiState.value.settingsOrNull?.audioCuesEnabled == false
         }
         composeRule.onNodeWithTag("audio_cue_master_switch").assertIsOff()
     }
@@ -239,9 +255,10 @@ class AudioCueSettingsTest {
 
         composeRule.waitUntil(3_000L) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            runBlocking { repo.settings.first().cueDistanceIntervalMeters == 250 }
+            viewModel.uiState.value.settingsOrNull?.cueDistanceIntervalMeters == 250
         }
         assertEquals("250", viewModel.uiState.value.customDistanceInput)
+        assertEquals(250, runBlocking { repo.settings.first().cueDistanceIntervalMeters })
 
         // Negative, empty, and overflow inputs in DISTANCE mode show error and preserve 250m
         listOf("-5", "", "999999999999").forEach { invalid ->
@@ -254,7 +271,7 @@ class AudioCueSettingsTest {
         composeRule.onNodeWithTag("cue_mode_time").performScrollTo().performClick()
         composeRule.waitUntil(3_000L) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            runBlocking { repo.settings.first().cueTriggerMode == CueTriggerMode.TIME }
+            viewModel.uiState.value.settingsOrNull?.cueTriggerMode == CueTriggerMode.TIME
         }
 
         val timeInput = composeRule.onNodeWithTag("cue_custom_time_input").performScrollTo()
@@ -265,9 +282,10 @@ class AudioCueSettingsTest {
 
         composeRule.waitUntil(3_000L) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            runBlocking { repo.settings.first().cueTimeIntervalSeconds == 450 }
+            viewModel.uiState.value.settingsOrNull?.cueTimeIntervalSeconds == 450
         }
         assertEquals("450", viewModel.uiState.value.customTimeInput)
+        assertEquals(450, runBlocking { repo.settings.first().cueTimeIntervalSeconds })
 
         listOf("0", "-5", "", "999999999999").forEach { invalid ->
             timeInput.performTextReplacement(invalid)
