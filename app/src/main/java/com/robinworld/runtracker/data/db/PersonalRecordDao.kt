@@ -45,6 +45,12 @@ interface PersonalRecordDao {
     )
     suspend fun getByRunId(runId: Long): List<PersonalRecordEntity>
 
+    @Query(
+        "SELECT * FROM personal_records WHERE runId = :runId " +
+            "ORDER BY targetDistanceMeters ASC, id ASC",
+    )
+    fun observeByRunId(runId: Long): Flow<List<PersonalRecordEntity>>
+
     @Query("SELECT DISTINCT distanceKey FROM personal_records WHERE runId = :runId")
     suspend fun getDistanceKeysForRun(runId: Long): List<String>
 

@@ -5,8 +5,8 @@
 ## Principles
 
 - **Pure core, thin shell:** Domain logic, calculations, state machines, and parsers live in pure, deterministic, side-effect-free modules (`<1 ms`, no DOM/network/storage).
-- **Instant deterministic baseline, async enhancement:** Immediate deterministic outputs first; async/network enhancements are cancellable and guarded with monotonic generation counters (`gen++`).
-- **Idempotent UI & clean layering:** Avoid redundant renders on unchanged state; isolate layers and clamp layouts to the viewport.
+- **Instant deterministic baseline, async enhancement:** Immediate deterministic outputs first (`0 ms`, zero extra compute/API calls); treat network, LLM, or heavy compute as cancellable, non-blocking upgrades with graceful fallbacks.
+- **Idempotent UI & clean layering:** Never emit redundant DOM/render writes on unchanged state; isolate visual layers cleanly, keep overlays non-blocking, and clamp layouts to the viewport.
 
 ## Modules
 
@@ -25,10 +25,10 @@ Canonical storage units: distances in meters (`Double`), elevations in meters (`
 - `SplitEntity` (`splits`): Indexed on `runId`; `runId` FK references `runs.id` with `ON DELETE CASCADE`.
 - `ShoeEntity` (`shoes`): Default `initialDistanceMeters = 0.0`, `maxDistanceMeters = 650_000.0`.
 - `PersonalRecordEntity` (`personal_records`): Indexed on `runId` and `distanceKey`; `runId` FK references `runs.id` with `ON DELETE CASCADE`.
-- DAOs (`RunDao`, `TrackPointDao`, `SplitDao`, `ShoeDao`, `PersonalRecordDao`) and `RunTrackerDatabase` (version 1, `exportSchema = false`).
+- DAOs (`RunDao`, `TrackPointDao`, `SplitDao`, `ShoeDao`, `PersonalRecordDao` including `observeByRunId`) and `RunTrackerDatabase` (version 1, `exportSchema = false`).
 
 ### Repositories (`data/repository/`)
-- `RunRepository`: Wraps `RunDao` (`OnConflictStrategy.ABORT` on insert), `TrackPointDao`, `SplitDao`, and `PersonalRecordDao` with atomic `withTransaction` writes (`flushActiveRunBatch`, `replaceSplits`, `saveCompletedRunArtifacts`, `deleteRunById`), enforcing positive `runId` invariants, normalizing child `runId`s, and recomputing `isCurrentBest` PRs deterministically (`durationMs ASC, achievedAtMs ASC, id ASC`) when runs or PRs are deleted or replaced.
+- `RunRepository`: Wraps `RunDao` (`OnConflictStrategy.ABORT` on insert), `TrackPointDao`, `SplitDao`, and `PersonalRecordDao` with atomic `withTransaction` writes (`flushActiveRunBatch`, `replaceSplits`, `saveCompletedRunArtifacts`, `deleteRunById`), reactive per-run queries (`observeRunById`, `observeTrackPoints`, `observeSplits`, `observePrsForRun`, `observeCurrentBestPrs`), enforcing positive `runId` invariants, normalizing child `runId`s, and recomputing `isCurrentBest` PRs deterministically (`durationMs ASC, achievedAtMs ASC, id ASC`) when runs or PRs are deleted or replaced.
 - `ShoeRepository`: Wraps `ShoeDao` (`OnConflictStrategy.ABORT` on insert) with atomic `setDefaultShoe` / `updateShoe` guards (rejecting retired shoes or nonexistent IDs without wiping existing defaults) and `observeAllShoesWithDistance` aggregating `initialDistanceMeters + SUM(completed runs)`.
 
 ### Preferences (`data/prefs/`)
@@ -50,25 +50,30 @@ All modules under `domain/` are 100% pure Kotlin with zero `android.*` or `andro
   - `SplitCalculator`: Interpolated `KM` (`1000.0m`) and `MILE` (`1609.344m`) splits excluding paused/auto-paused intervals with per-split elevation and GAP.
   - `GapCalculator`: 25–50m smoothed segment grade clamped to `[-0.30, +0.30]`, Minetti/Strava metabolic cost curve (`cost(g)/cost(0)`), and 30s rolling 4th-power NGP (`ngpSpeedMps` / `ngpSecPerKm`).
   - `PaceZoneCalculator`: Threshold-speed `V_th` zones (`Z1 <76%`, `Z2 76–87%`, `Z3 87–95%`, `Z4 95–103%`, `Z5 >103%`) and time-in-zone aggregation.
+  - `UnitFormatter`: Pure `Locale.ROOT` unit-aware formatters (`KM`/`MILE`) for history cards, activity detail metrics, altitudes, elevation gain/loss, rTSS, run type & PR labels, date/time strings with timestamp clamping, and partial/full split pace computation.
+  - `RunFilterEngine`: Pure deterministic filtering of runs across `searchQuery` (case-insensitive `Locale.ROOT` on `title` and `notes`), `RunType?`, `shoeId: Long?`, and `onlyWithPrs`, sorted chronologically (`startedAtMs DESC, id DESC`).
+  - `RouteChartProjection`: Pure projection of `TrackPointSample` lists into pace-colored route segments (`PaceColoredSegment` preserving `segmentIndex` breaks, clamping non-finite speeds, and clamping PR highlight ranges `startPointIndex..endPointIndex`), deterministically downsampled elevation & pace series with fail-closed `sampleAtFraction(fraction)` scrub lookup, active-unit splits presentation with `SplitCalculator` fallback recomputation, and largest-remainder pace zone breakdown summing to `100%` (or `0%` on empty).
 - `domain/pr/`:
   - `PersonalRecordDetector`: `O(n)` two-pointer sliding window using elapsed time with dual-endpoint linear interpolation across `400M`, `1K`, `1MI`, `5K`, `10K`, `HALF_MARATHON`, and `MARATHON`, failing closed on unsorted/corrupt tracks.
 - `domain/training/`:
   - `RtssCalculator`: `IF = ngpSpeedMps / thresholdSpeedMps` and `rTSS = (movingTimeSec / 3600) * IF^2 * 100`.
   - `PmcCalculator`: Daily `CTL` (42d EMA), `ATL` (7d EMA), and `TSB = CTL_{t-1} - ATL_{t-1}` with multi-day rest gaps and same-day rTSS summation.
 - `domain/tracking/`:
-  - `RunSessionEngine`: Pure deterministic state machine (`IDLE`, `RECORDING`, `PAUSED`, `AUTO_PAUSED`, `FINISHED`) orchestrating `GpsFilter` (including `onPause()`/`onResume()` across auto-pause and crash recovery segment breaks), `ElevationSmoother`, `AudioCueScheduler`, sustained low-speed / stationary `onTick()` auto-pause (`5s`) & auto-resume, manual pause/resume, 1s `onTick` progression, live `updateSettings`, `restoreFromCrash` (clamping `movingTimeMs <= elapsedTimeMs` and anchoring `nowMs` without absorbing crash downtime), `RoutePoint` segment tracking, and `finish` summary generation (`SplitCalculator`, `GapCalculator`, `PersonalRecordDetector`, `RtssCalculator`, `PolylineEncoder`).
+  - `RunSessionEngine`: Pure deterministic state machine (`IDLE`, `RECORDING`, `PAUSED`, `AUTO_PAUSED`, `FINISHED`) orchestrating `GpsFilter`, `ElevationSmoother`, `AudioCueScheduler`, auto-pause/auto-resume, manual pause/resume, 1s `onTick` progression, live `updateSettings`, `restoreFromCrash`, `RoutePoint` segment tracking, and `finish` summary generation.
   - `RunFormatters`: Pure `Locale.ROOT` formatters for clock durations, distances, paces, elevation gain, audio cue summaries, and time-of-day default run titles.
 
 ### Foreground Service, GPS & Audio (`service/`)
-- `VoiceCueSpeaker.kt`: Wraps `TtsEngine` (`AndroidTtsEngine` over Android `TextToSpeech`, cleaning up failed init instances so subsequent `speak()` calls fail closed without leaking audio focus) and `AudioFocusController` (`AndroidAudioFocusController` using `AudioFocusRequest` with `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`, `USAGE_ASSISTANCE_NAVIGATION_GUIDANCE`, `CONTENT_TYPE_SPEECH`). Serializes speak/mute/shutdown/completion state transitions under `lock` with monotonic `utteranceGen++` guards so stale callbacks or overlapping calls never leak or drop focus for newer utterances.
-- `RunTrackingController.kt`: Singleton coordinator sharing `StateFlow<LiveRunUiState>` (including `hasExplicitShoeSelection`) between `RunTrackingService` and `RecordViewModel`. Uses monotonic `sessionGen++` and `Mutex` guards (`sessionMutex` / `flushMutex`) to prevent stale Room/GPS callbacks or concurrent flush/delete races; executes transactional Room flushes (`flushActiveRunBatch`) inside `try/catch` (preserving buffered points for idempotent retry without crashing service loops); detects new PRs and supports crash recovery (`Resume`, `Finish & Save`, `Discard`).
-- `RunTrackingService.kt`: `@AndroidEntryPoint` foreground service (`foregroundServiceType="location"`, `exported="false"`) collecting `LocationClient` (`FusedLocationProviderClient` with `PRIORITY_HIGH_ACCURACY`, `1500ms` interval, `2f` min distance), running a resilient 1-second ticker, self-stopping on `IDLE`/`FINISHED` actions, and maintaining the low-importance `run_tracking_channel` notification with live Duration, Distance, Pace (`km`/`mi`) and Pause/Resume `PendingIntent` actions.
-- `BatteryOptimizationHelper.kt`: Safely queries `PowerManager.isIgnoringBatteryOptimizations` and resolves/launches battery optimization settings with fallback intents.
+- `VoiceCueSpeaker.kt`: Wraps `TtsEngine` and `AudioFocusController` with lock serialization and monotonic `utteranceGen++` guards.
+- `RunTrackingController.kt`: Singleton coordinator sharing `StateFlow<LiveRunUiState>` between `RunTrackingService` and `RecordViewModel`, guarded by monotonic `sessionGen++` and mutexes.
+- `RunTrackingService.kt`: `@AndroidEntryPoint` foreground location service with 1s ticker, self-stop lifecycle, and live notification updates.
+- `BatteryOptimizationHelper.kt`: Safely queries/launches battery optimization exemptions with fallback intents.
 
-### UI Shell & Recorder (`ui/`)
+### UI Shell, Recorder, History & Detail (`ui/`)
 - `ui/theme/`: Material 3 light/dark `RunTrackerTheme` (`Color.kt`, `Type.kt`, `Theme.kt`).
-- `ui/components/RouteMapCanvas.kt`: Offline interactive Compose `Canvas` route renderer (`RouteMapProjection`) preserving `RoutePoint.segmentIndex` breaks as separate `Path`s, guarding `NaN`/non-finite viewport and gesture inputs, with auto-fit bounds, start/current markers, grid backdrop, pan/zoom + recenter, and light/dark theme support.
-- `ui/record/`: `RecordScreen` & `RecordViewModel` covering Crash Recovery dialog (permission-gated Resume, Finish & Save, Discard), Pre-Run (permissions, battery optimization card, GPS lock badge, live map preview, tappable Audio Cue quick-picker dialog, Auto-Pause & Shoe controls preserving explicit `"No shoe"`, Start), Active Recording (high-contrast metrics, Auto-Paused/Paused badge, live segmented polyline map, Mute/Unmute, Pause/Resume/Finish, `keepScreenOnWhileRecording`), and Post-Run Save (route preview, stats, New PRs banner, title/type/shoe/notes, atomic Save & Discard).
-- `ui/settings/`: `AudioCueSettingsScreen` & `AudioCueSettingsViewModel` providing master toggle, trigger mode selector (`Every N meters` / `Every N seconds` / `Off`), presets + serialized/race-safe validated integer custom input (`>= 1`), spoken-field checkboxes, speech rate slider (`0.75x–1.5x`), and live `"Test Cue"` preview via `VoiceCueSpeaker`.
-- `ui/navigation/`: 5-tab Material 3 `NavigationBar` + `NavHost` (`Home`, `Runs`, `Track`, `Trends`, `More`) plus `audio_cue_settings` route accessible from both `More` and `Track`.
-- `ui/screens/`: `MoreScreen` (linking to Audio Cue Settings) and clean placeholder screens for `Home`, `Runs`, and `Trends`.
+- `ui/components/RouteMapCanvas.kt`: Offline Compose `Canvas` route renderers (`RouteMapProjection`, `RouteMapCanvas`, lightweight `RouteThumbnailCanvas` for history cards, and `PaceColoredRouteMapCanvas` with `Z1`–`Z5` pace colors, `segmentIndex` break preservation, PR segment highlight overlay, chart scrub marker, pan/zoom, and recenter).
+- `ui/history/`: `HistoryViewModel` (`@HiltViewModel`) & `HistoryScreen` (`HistoryRoute`) providing anti-flash unit formatting, chronological completed-run feed, decoded polyline thumbnails, search bar, `PRs`/`RunType`/`Shoe` filter chips, PR badges, empty states, and navigation to activity detail.
+- `ui/detail/`: `RunDetailViewModel` (`@HiltViewModel`), `RunDetailScreen` (`RunDetailRoute`), and `ActivityCharts` (`ActivityChartsSection`, `SplitsTableCard`, `PaceZoneBreakdownCard`) providing monotonic `loadGen++`-guarded reactive loading, pace-colored interactive route map + clickable PR segment highlight chips, summary metrics grid, synchronized touch-scrubbing elevation & pace `Canvas` charts, unit-reactive splits table with visual pace bars, `Z1`–`Z5` pace zone breakdown, edit metadata dialog (`title`, `notes`, `runType`, `shoeId`), cascade delete confirmation dialog (promoting next-best PRs & updating shoe mileage without `"Run not found"` flicker), and Milestone 6 GPX export hook.
+- `ui/record/`: `RecordScreen` & `RecordViewModel` covering Crash Recovery, Pre-Run, Active Recording, and Post-Run Save.
+- `ui/settings/`: `AudioCueSettingsScreen` & `AudioCueSettingsViewModel`.
+- `ui/navigation/`: 5-tab Material 3 `NavigationBar` + `NavHost` (`Home`, `Runs` -> `HistoryRoute`, `Track` -> `RecordRoute`, `Trends`, `More`) plus `run_detail/{runId}` (fail-closed `"Run not found"` on invalid/missing IDs) and `audio_cue_settings` sub-routes.
+- `ui/screens/`: `MoreScreen` (linking to Audio Cue Settings) and clean placeholder screens for `Home` and `Trends`.

@@ -120,6 +120,9 @@ class RunRepository @Inject constructor(
     suspend fun getPrsForRun(runId: Long): List<PersonalRecordEntity> =
         personalRecordDao.getByRunId(runId)
 
+    fun observePrsForRun(runId: Long): Flow<List<PersonalRecordEntity>> =
+        personalRecordDao.observeByRunId(runId)
+
     suspend fun recordPersonalRecord(record: PersonalRecordEntity): Long {
         require(record.runId > 0L) { "record.runId must be positive" }
         return database.withTransaction {

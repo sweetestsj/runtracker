@@ -1,0 +1,226 @@
+package com.robinworld.runtracker.ui.detail
+
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import com.robinworld.runtracker.data.db.RunEntity
+import com.robinworld.runtracker.data.db.RunStatus
+import com.robinworld.runtracker.data.db.RunType
+import com.robinworld.runtracker.data.db.ShoeEntity
+import com.robinworld.runtracker.data.prefs.DistanceUnit
+import com.robinworld.runtracker.domain.gps.LatLon
+import com.robinworld.runtracker.domain.metrics.RouteChartProjection
+import com.robinworld.runtracker.domain.metrics.SplitInput
+import com.robinworld.runtracker.domain.metrics.TrackPointSample
+import com.robinworld.runtracker.ui.theme.RunTrackerTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class RunDetailScreenTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun `NotFound state displays clean message and back button`() {
+        var navigatedBack = false
+        composeRule.setContent {
+            RunTrackerTheme(dynamicColor = false) {
+                RunDetailScreen(
+                    uiState = RunDetailUiState(loadState = RunDetailLoadState.NotFound),
+                    callbacks = RunDetailCallbacks(),
+                    onNavigateBack = { navigatedBack = true },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("detail_not_found").assertIsDisplayed()
+        composeRule.onNodeWithTag("detail_not_found_back_btn").performClick()
+        assertTrue(navigatedBack)
+    }
+
+    @Test
+    fun `renders full activity detail charts splits pace zones PR highlight edit dialog delete dialog and export GPX hook`() {
+        var prHighlightedId: Long? = null
+        var scrubbedFraction: Float? = null
+        var savedMetadata: Triple<String, String, RunType>? = null
+        var savedShoeId: Long? = -1L
+        var deletedConfirmed = false
+        var exportedRunId: Long? = null
+
+        val trackSamples = listOf(
+            TrackPointSample(0, 0, 1_700_000_000_000L, 37.770, -122.420, 12.0, 4.0f, 0.0, true),
+            TrackPointSample(1, 0, 1_700_000_125_000L, 37.775, -122.418, 22.0, 4.0f, 500.0, true),
+            TrackPointSample(2, 0, 1_700_000_250_000L, 37.780, -122.415, 18.0, 4.0f, 1_000.0, true),
+        )
+        val projectedRoute = RouteChartProjection.projectRoute(trackSamples, 300.0)
+        val chartSeries = RouteChartProjection.buildChartSeries(trackSamples)
+        val splits = RouteChartProjection.prepareSplits(
+            storedSplits = listOf(
+                SplitInput(DistanceUnit.KM, 1, 1_000.0, 250_000L, 10.0, 4.0, 245.0),
+            ),
+            trackPoints = trackSamples,
+            activeUnit = DistanceUnit.KM,
+        )
+        val zones = RouteChartProjection.computePaceZoneBreakdown(trackSamples, 300.0)
+        val scrubSample = chartSeries.sampleAtFraction(0.5f)
+
+        val content = RunDetailContent(
+            run = RunEntity(
+                id = 99L,
+                status = RunStatus.COMPLETED,
+                title = "Lake Tempo",
+                notes = "Steady cruise",
+                runType = RunType.TEMPO,
+                startedAtMs = 1_700_000_000_000L,
+                endedAtMs = 1_700_000_250_000L,
+                elapsedTimeMs = 250_000L,
+                movingTimeMs = 250_000L,
+                distanceMeters = 1_000.0,
+                elevationGainMeters = 10.0,
+                elevationLossMeters = 4.0,
+                avgPaceSecPerKm = 250.0,
+                ngpSecPerKm = 245.0,
+                rtss = 18.0,
+                shoeId = 5L,
+            ),
+            displayTitle = "Lake Tempo",
+            unit = DistanceUnit.KM,
+            thresholdPaceSecPerKm = 300.0,
+            shoeName = "Pegasus 41",
+            editableShoes = listOf(
+                ShoeEntity(id = 5L, name = "Pegasus 41", createdAtMs = 100L),
+                ShoeEntity(id = 6L, name = "Alphafly", createdAtMs = 200L),
+            ),
+            prs = listOf(
+                RunDetailPrUiModel(11L, "1K", "1K", 250_000L, true, 0, 2),
+            ),
+            selectedPrId = null,
+            paceSegments = projectedRoute.segments,
+            fallbackRoutePoints = projectedRoute.routePoints,
+            highlightedRoutePoints = emptyList(),
+            chartSeries = chartSeries,
+            scrubFraction = 0.5f,
+            scrubSample = scrubSample,
+            scrubLocation = LatLon(37.775, -122.418),
+            splits = splits,
+            paceZones = zones,
+        )
+
+        composeRule.setContent {
+            RunTrackerTheme(dynamicColor = false) {
+                RunDetailScreen(
+                    uiState = RunDetailUiState(loadState = RunDetailLoadState.Ready(content)),
+                    callbacks = RunDetailCallbacks(
+                        onSelectPrHighlight = { prHighlightedId = it },
+                        onScrubChart = { scrubbedFraction = it },
+                        onSaveMetadata = { title, notes, type, shoeId ->
+                            savedMetadata = Triple(title, notes, type)
+                            savedShoeId = shoeId
+                        },
+                        onDeleteRun = { deletedConfirmed = true },
+                        onExportGpx = { exportedRunId = it },
+                    ),
+                    onNavigateBack = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("pace_route_map_canvas").assertIsDisplayed()
+        composeRule.onNodeWithTag("detail_pr_chip_1K").performScrollTo().performClick()
+        assertEquals(11L, prHighlightedId)
+
+        composeRule.onNodeWithTag("detail_metric_distance").performScrollTo().assertTextContains("1.00 km")
+        composeRule.onNodeWithTag("detail_metric_avg_pace").assertTextContains("4:10 /km")
+        composeRule.onNodeWithTag("detail_metric_ngp").assertTextContains("4:05 /km")
+        composeRule.onNodeWithTag("detail_metric_rtss").assertTextContains("18")
+        composeRule.onNodeWithTag("detail_notes_text").assertTextContains("Steady cruise")
+
+        composeRule.onNodeWithTag("detail_chart_scrub_readout").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("detail_chart_scrub_clear_btn").performClick()
+        assertEquals(null, scrubbedFraction)
+
+        composeRule.onNodeWithTag("detail_elevation_chart").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("detail_elevation_chart").performTouchInput {
+            click(center)
+        }
+        assertTrue((scrubbedFraction ?: -1f) in 0.4f..0.6f)
+        composeRule.onNodeWithTag("detail_pace_chart").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("detail_split_row_1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("detail_pace_zones_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("detail_pace_zone_pct_5").assertTextContains("100%", substring = true)
+
+        // Export GPX hook
+        composeRule.onNodeWithTag("detail_export_gpx_btn").performClick()
+        assertEquals(99L, exportedRunId)
+
+        // Edit metadata dialog
+        composeRule.onNodeWithTag("detail_edit_btn").performClick()
+        composeRule.onNodeWithTag("detail_edit_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("detail_edit_title_input").performTextReplacement("Track 1K TT")
+        composeRule.onNodeWithTag("detail_edit_type_RACE").performClick()
+        composeRule.onNodeWithTag("detail_edit_shoe_selector").performClick()
+        composeRule.onNodeWithTag("detail_edit_shoe_option_6").performClick()
+        composeRule.onNodeWithTag("detail_edit_notes_input").performTextReplacement("All out")
+        composeRule.onNodeWithTag("detail_edit_save_btn").performClick()
+
+        assertEquals(Triple("Track 1K TT", "All out", RunType.RACE), savedMetadata)
+        assertEquals(6L, savedShoeId)
+
+        // Delete confirmation dialog
+        composeRule.onNodeWithTag("detail_delete_btn").performClick()
+        composeRule.onNodeWithTag("detail_delete_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("detail_delete_confirm_btn").performClick()
+        assertTrue(deletedConfirmed)
+    }
+
+    @Test
+    fun `export GPX button without hook shows Milestone 6 snackbar gracefully`() {
+        val content = RunDetailContent(
+            run = RunEntity(id = 1L, status = RunStatus.COMPLETED, startedAtMs = 1_000L, title = "Run"),
+            displayTitle = "Run",
+            unit = DistanceUnit.KM,
+            thresholdPaceSecPerKm = 300.0,
+            shoeName = null,
+            editableShoes = emptyList(),
+            prs = emptyList(),
+            selectedPrId = null,
+            paceSegments = emptyList(),
+            fallbackRoutePoints = emptyList(),
+            highlightedRoutePoints = emptyList(),
+            chartSeries = RouteChartProjection.buildChartSeries(emptyList()),
+            scrubFraction = null,
+            scrubSample = null,
+            scrubLocation = null,
+            splits = emptyList(),
+            paceZones = RouteChartProjection.computePaceZoneBreakdown(emptyList(), 300.0),
+        )
+
+        composeRule.setContent {
+            RunTrackerTheme(dynamicColor = false) {
+                RunDetailScreen(
+                    uiState = RunDetailUiState(loadState = RunDetailLoadState.Ready(content)),
+                    callbacks = RunDetailCallbacks(onExportGpx = null),
+                    onNavigateBack = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("detail_export_gpx_btn").performClick()
+        composeRule.onNodeWithText("GPX export coming in Milestone 6").assertIsDisplayed()
+    }
+}

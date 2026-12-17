@@ -27,26 +27,6 @@ fun HomeScreen(modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun RunsScreen(modifier: Modifier = Modifier) {
-    PlaceholderScreen(
-        title = "Runs",
-        subtitle = "Completed runs, splits, and route history.",
-        testTag = TopLevelDestination.RUNS.screenTestTag,
-        modifier = modifier,
-    )
-}
-
-@Composable
-fun TrackScreen(modifier: Modifier = Modifier) {
-    PlaceholderScreen(
-        title = "Track",
-        subtitle = "Live GPS run recording and audio cues.",
-        testTag = TopLevelDestination.TRACK.screenTestTag,
-        modifier = modifier,
-    )
-}
-
-@Composable
 fun TrendsScreen(modifier: Modifier = Modifier) {
     PlaceholderScreen(
         title = "Trends",

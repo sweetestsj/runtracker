@@ -1,0 +1,83 @@
+package com.robinworld.runtracker.domain.metrics
+
+import com.robinworld.runtracker.data.db.RunType
+import com.robinworld.runtracker.data.prefs.DistanceUnit
+import java.time.ZoneId
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class UnitFormatterTest {
+
+    @Test
+    fun `distance pace and duration format cleanly for KM and MILE`() {
+        assertEquals("5.00 km", UnitFormatter.formatDistanceWithUnit(5_000.0, DistanceUnit.KM))
+        assertEquals("3.11 mi", UnitFormatter.formatDistanceWithUnit(5_000.0, DistanceUnit.MILE))
+        assertEquals("5:00 /km", UnitFormatter.formatPaceWithUnit(300.0, DistanceUnit.KM))
+        assertEquals("8:03 /mi", UnitFormatter.formatPaceWithUnit(300.0, DistanceUnit.MILE))
+        assertEquals("--:-- /km", UnitFormatter.formatPaceWithUnit(Double.NaN, DistanceUnit.KM))
+        assertEquals("42:05", UnitFormatter.formatDurationClock(2_525_000L))
+    }
+
+    @Test
+    fun `elevation gain loss altitude and rtss fail closed on invalid values`() {
+        assertEquals("+45 m", UnitFormatter.formatElevationGain(45.2, DistanceUnit.KM))
+        assertEquals("+148 ft", UnitFormatter.formatElevationGain(45.2, DistanceUnit.MILE))
+        assertEquals("-30 m", UnitFormatter.formatElevationLoss(30.4, DistanceUnit.KM))
+        assertEquals("0 m", UnitFormatter.formatElevationLoss(0.2, DistanceUnit.KM))
+        assertEquals("0 ft", UnitFormatter.formatElevationLoss(Double.NaN, DistanceUnit.MILE))
+        assertEquals("+45 m / -30 m", UnitFormatter.formatElevationGainLoss(45.2, 30.4, DistanceUnit.KM))
+
+        assertEquals("142 m", UnitFormatter.formatAltitude(142.4, DistanceUnit.KM))
+        assertEquals("328 ft", UnitFormatter.formatAltitude(100.0, DistanceUnit.MILE))
+        assertEquals("--", UnitFormatter.formatAltitude(null, DistanceUnit.KM))
+        assertEquals("--", UnitFormatter.formatAltitude(Double.POSITIVE_INFINITY, DistanceUnit.MILE))
+
+        assertEquals("64", UnitFormatter.formatRtss(63.8))
+        assertEquals("--", UnitFormatter.formatRtss(null))
+        assertEquals("--", UnitFormatter.formatRtss(-5.0))
+        assertEquals("--", UnitFormatter.formatRtss(Double.NaN))
+    }
+
+    @Test
+    fun `runType PR labels date formatting and split pace handle valid and edge inputs`() {
+        assertEquals("Intervals", UnitFormatter.formatRunTypeLabel(RunType.INTERVALS))
+        assertEquals("Tempo", UnitFormatter.formatRunTypeLabel(RunType.TEMPO))
+
+        assertEquals("400m", UnitFormatter.formatPrDistanceLabel("400M"))
+        assertEquals("1 mi", UnitFormatter.formatPrDistanceLabel("1MI"))
+        assertEquals("Half", UnitFormatter.formatPrDistanceLabel("HALF_MARATHON"))
+        assertEquals("Marathon", UnitFormatter.formatPrDistanceLabel("MARATHON"))
+        assertEquals("PR", UnitFormatter.formatPrDistanceLabel("   "))
+
+        val formattedDateTime = UnitFormatter.formatRunDateTime(
+            timestampMs = 1_700_000_000_000L,
+            zoneId = ZoneId.of("UTC"),
+        )
+        assertEquals("Nov 14, 2023 • 10:13 PM", formattedDateTime)
+        // Extreme negative / huge timestamps clamp safely without throwing
+        assertEquals("Jan 1, 1970", UnitFormatter.formatRunDate(-999_999L, ZoneId.of("UTC")))
+        assertEquals("Jan 1, 2100", UnitFormatter.formatRunDate(Long.MAX_VALUE, ZoneId.of("UTC")))
+
+        // Split pace accounts for partial splits accurately
+        val partialSplitPace = UnitFormatter.computeSplitPaceSecPerKm(500.0, 150_000L)
+        assertEquals(300.0, partialSplitPace!!, 0.001)
+        assertEquals("0.50 km", UnitFormatter.formatSplitDistance(500.0, DistanceUnit.KM))
+        assertEquals("1.00 km", UnitFormatter.formatSplitDistance(999.8, DistanceUnit.KM))
+        assertNull(UnitFormatter.computeSplitPaceSecPerKm(0.0, 10_000L))
+        assertNull(UnitFormatter.computeSplitPaceSecPerKm(Double.NaN, 10_000L))
+        assertNull(UnitFormatter.computeSplitPaceSecPerKm(1_000.0, 0L))
+    }
+
+    @Test
+    fun `rounding rollover 59_6s advances minute cleanly without 60s overflow and negative pace fails closed`() {
+        assertEquals("5:00", UnitFormatter.formatPace(299.6, DistanceUnit.KM))
+        assertEquals("1:00", UnitFormatter.formatPace(59.6, DistanceUnit.KM))
+        assertEquals("01:00", UnitFormatter.formatDurationClock(59_600L))
+        assertEquals("1:00:00", UnitFormatter.formatDurationClock(3_599_600L))
+
+        assertEquals("--:--", UnitFormatter.formatPace(-300.0, DistanceUnit.KM))
+        assertEquals("--:-- /mi", UnitFormatter.formatPaceWithUnit(-1.0, DistanceUnit.MILE))
+        assertEquals("--:--", UnitFormatter.formatPace(0.0, DistanceUnit.KM))
+    }
+}
