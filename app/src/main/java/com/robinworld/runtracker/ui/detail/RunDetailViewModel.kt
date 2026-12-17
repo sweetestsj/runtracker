@@ -1,0 +1,443 @@
+package com.robinworld.runtracker.ui.detail
+
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.robinworld.runtracker.data.db.PersonalRecordEntity
+import com.robinworld.runtracker.data.db.RunEntity
+import com.robinworld.runtracker.data.db.RunType
+import com.robinworld.runtracker.data.db.ShoeEntity
+import com.robinworld.runtracker.data.db.SplitEntity
+import com.robinworld.runtracker.data.db.TrackPointEntity
+import com.robinworld.runtracker.data.prefs.DistanceUnit
+import com.robinworld.runtracker.data.prefs.UserSettings
+import com.robinworld.runtracker.data.prefs.UserSettingsLoadState
+import com.robinworld.runtracker.data.prefs.UserSettingsRepository
+import com.robinworld.runtracker.data.repository.RunRepository
+import com.robinworld.runtracker.data.repository.ShoeRepository
+import com.robinworld.runtracker.domain.gps.LatLon
+import com.robinworld.runtracker.domain.gps.PolylineEncoder
+import com.robinworld.runtracker.domain.gps.RoutePoint
+import com.robinworld.runtracker.domain.metrics.ActivityChartSeries
+import com.robinworld.runtracker.domain.metrics.PaceColoredSegment
+import com.robinworld.runtracker.domain.metrics.PaceZoneBreakdownRow
+import com.robinworld.runtracker.domain.metrics.PrPointRange
+import com.robinworld.runtracker.domain.metrics.RouteChartProjection
+import com.robinworld.runtracker.domain.metrics.ScrubSample
+import com.robinworld.runtracker.domain.metrics.SplitDisplayRow
+import com.robinworld.runtracker.domain.metrics.SplitInput
+import com.robinworld.runtracker.domain.metrics.TrackPointSample
+import com.robinworld.runtracker.domain.metrics.UnitFormatter
+import com.robinworld.runtracker.domain.tracking.RunFormatters
+import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+const val RUN_DETAIL_ARG_ID = "runId"
+
+data class RunDetailPrUiModel(
+    val id: Long,
+    val distanceKey: String,
+    val label: String,
+    val durationMs: Long,
+    val isCurrentBest: Boolean,
+    val startPointIndex: Int,
+    val endPointIndex: Int,
+)
+
+data class RunDetailContent(
+    val run: RunEntity,
+    val displayTitle: String,
+    val unit: DistanceUnit,
+    val thresholdPaceSecPerKm: Double,
+    val shoeName: String?,
+    val editableShoes: List<ShoeEntity>,
+    val prs: List<RunDetailPrUiModel>,
+    val selectedPrId: Long?,
+    val paceSegments: List<PaceColoredSegment>,
+    val fallbackRoutePoints: List<RoutePoint>,
+    val highlightedRoutePoints: List<RoutePoint>,
+    val chartSeries: ActivityChartSeries,
+    val scrubFraction: Float?,
+    val scrubSample: ScrubSample?,
+    val scrubLocation: LatLon?,
+    val splits: List<SplitDisplayRow>,
+    val paceZones: List<PaceZoneBreakdownRow>,
+)
+
+sealed interface RunDetailLoadState {
+    data object Loading : RunDetailLoadState
+    data object NotFound : RunDetailLoadState
+    data object Deleted : RunDetailLoadState
+    data class SettingsError(val throwable: Throwable) : RunDetailLoadState
+    data class Ready(val content: RunDetailContent) : RunDetailLoadState
+}
+
+data class RunDetailUiState(
+    val loadState: RunDetailLoadState = RunDetailLoadState.Loading,
+    val isSavingMetadata: Boolean = false,
+    val isDeleting: Boolean = false,
+)
+
+private data class DetailDbBundle(
+    val run: RunEntity?,
+    val trackPoints: List<TrackPointEntity>,
+    val splitsKm: List<SplitEntity>,
+    val splitsMile: List<SplitEntity>,
+    val prs: List<PersonalRecordEntity>,
+    val shoes: List<ShoeEntity>,
+    val settingsState: UserSettingsLoadState,
+)
+
+@HiltViewModel
+class RunDetailViewModel @Inject constructor(
+    savedStateHandle: SavedStateHandle,
+    private val runRepository: RunRepository,
+    private val shoeRepository: ShoeRepository,
+    private val userSettingsRepository: UserSettingsRepository,
+) : ViewModel() {
+
+    private val mutationMutex = Mutex()
+    private var loadGen: Long = 0L
+    private var loadJob: Job? = null
+    private var currentRunId: Long? = parseRunId(savedStateHandle)
+
+    private val selectedPrIdState = MutableStateFlow<Long?>(null)
+    private val scrubFractionState = MutableStateFlow<Float?>(null)
+    private val isDeletingState = MutableStateFlow(false)
+    private val isDeletedState = MutableStateFlow(false)
+    private val isSavingState = MutableStateFlow(false)
+
+    private val _uiState = MutableStateFlow(RunDetailUiState())
+    val uiState: StateFlow<RunDetailUiState> = _uiState.asStateFlow()
+
+    init {
+        val initialId = currentRunId
+        if (initialId == null) {
+            _uiState.value = RunDetailUiState(loadState = RunDetailLoadState.NotFound)
+        } else {
+            loadRun(initialId)
+        }
+    }
+
+    fun loadRun(runId: Long) {
+        val gen = ++loadGen
+        loadJob?.cancel()
+        currentRunId = runId.takeIf { it > 0L }
+        selectedPrIdState.value = null
+        scrubFractionState.value = null
+        isDeletingState.value = false
+        isDeletedState.value = false
+
+        if (runId <= 0L) {
+            _uiState.value = RunDetailUiState(loadState = RunDetailLoadState.NotFound)
+            return
+        }
+
+        _uiState.value = RunDetailUiState(loadState = RunDetailLoadState.Loading)
+
+        val dbFlow = combine(
+            runRepository.observeRunById(runId),
+            runRepository.observeTrackPoints(runId),
+            runRepository.observeSplits(runId, DistanceUnit.KM),
+            runRepository.observeSplits(runId, DistanceUnit.MILE),
+            runRepository.observePrsForRun(runId),
+        ) { run, trackPoints, splitsKm, splitsMile, prs ->
+            DetailDbPart(
+                run = run,
+                trackPoints = trackPoints,
+                splitsKm = splitsKm,
+                splitsMile = splitsMile,
+                prs = prs,
+            )
+        }
+
+        val bundleFlow = combine(
+            dbFlow,
+            shoeRepository.observeAllShoes(),
+            userSettingsRepository.settingsState,
+        ) { dbPart, shoes, settingsState ->
+            DetailDbBundle(
+                run = dbPart.run,
+                trackPoints = dbPart.trackPoints,
+                splitsKm = dbPart.splitsKm,
+                splitsMile = dbPart.splitsMile,
+                prs = dbPart.prs,
+                shoes = shoes,
+                settingsState = settingsState,
+            )
+        }
+
+        loadJob = viewModelScope.launch {
+            combine(
+                bundleFlow,
+                selectedPrIdState,
+                scrubFractionState,
+                isSavingState,
+                isDeletingState,
+            ) { bundle, selectedPrId, scrubFraction, isSaving, isDeleting ->
+                FiveTuple(bundle, selectedPrId, scrubFraction, isSaving, isDeleting)
+            }.collect { (bundle, selectedPrId, scrubFraction, isSaving, isDeleting) ->
+                if (gen != loadGen) return@collect
+                if (isDeletedState.value) {
+                    _uiState.value = RunDetailUiState(
+                        loadState = RunDetailLoadState.Deleted,
+                        isSavingMetadata = false,
+                        isDeleting = false,
+                    )
+                    return@collect
+                }
+                if (isDeleting) {
+                    _uiState.value = _uiState.value.copy(isDeleting = true)
+                    return@collect
+                }
+
+                val nextLoadState = buildLoadState(
+                    bundle = bundle,
+                    selectedPrId = selectedPrId,
+                    scrubFraction = scrubFraction,
+                )
+                _uiState.value = RunDetailUiState(
+                    loadState = nextLoadState,
+                    isSavingMetadata = isSaving,
+                    isDeleting = false,
+                )
+            }
+        }
+    }
+
+    fun selectPrHighlight(prId: Long) {
+        val current = selectedPrIdState.value
+        selectedPrIdState.value = if (current == prId) null else prId
+    }
+
+    fun onScrubChart(fraction: Float?) {
+        scrubFractionState.value = fraction
+            ?.takeIf { it.isFinite() }
+            ?.coerceIn(0f, 1f)
+    }
+
+    fun updateMetadata(
+        title: String,
+        notes: String,
+        runType: RunType,
+        shoeId: Long?,
+    ) {
+        val runId = currentRunId ?: return
+        viewModelScope.launch {
+            mutationMutex.withLock {
+                if (isDeletedState.value) return@withLock
+                isSavingState.value = true
+                try {
+                    val latestRun = runRepository.getRunById(runId) ?: return@withLock
+                    val resolvedShoeId = if (shoeId != null) {
+                        shoeRepository.getShoeById(shoeId)?.id
+                    } else {
+                        null
+                    }
+                    val cleanTitle = title.trim().ifBlank {
+                        RunFormatters.generateDefaultRunTitle(latestRun.startedAtMs)
+                    }
+                    val cleanNotes = notes.trim()
+                    runRepository.updateRun(
+                        latestRun.copy(
+                            title = cleanTitle,
+                            notes = cleanNotes,
+                            runType = runType,
+                            shoeId = resolvedShoeId,
+                        ),
+                    )
+                } finally {
+                    isSavingState.value = false
+                }
+            }
+        }
+    }
+
+    fun deleteRun() {
+        val runId = currentRunId ?: return
+        viewModelScope.launch {
+            mutationMutex.withLock {
+                if (isDeletedState.value) return@withLock
+                isDeletingState.value = true
+                ++loadGen
+                loadJob?.cancel()
+                try {
+                    runRepository.deleteRunById(runId)
+                    isDeletedState.value = true
+                    _uiState.value = RunDetailUiState(
+                        loadState = RunDetailLoadState.Deleted,
+                        isSavingMetadata = false,
+                        isDeleting = false,
+                    )
+                } finally {
+                    isDeletingState.value = false
+                }
+            }
+        }
+    }
+
+    private fun buildLoadState(
+        bundle: DetailDbBundle,
+        selectedPrId: Long?,
+        scrubFraction: Float?,
+    ): RunDetailLoadState {
+        return when (val settingsState = bundle.settingsState) {
+            UserSettingsLoadState.Loading -> RunDetailLoadState.Loading
+            is UserSettingsLoadState.Error -> RunDetailLoadState.SettingsError(settingsState.cause)
+            is UserSettingsLoadState.Ready -> {
+                val run = bundle.run ?: return RunDetailLoadState.NotFound
+                val settings: UserSettings = settingsState.settings
+                val unit = settings.distanceUnit
+                val thresholdPace = settings.thresholdPaceSecPerKm
+
+                val shoesById = bundle.shoes.associateBy { it.id }
+                val shoeName = run.shoeId?.let { shoesById[it]?.name }
+                val editableShoes = bundle.shoes.filter { !it.isRetired || it.id == run.shoeId }
+
+                val prModels = bundle.prs
+                    .sortedWith(compareBy<PersonalRecordEntity> { it.targetDistanceMeters }.thenBy { it.id })
+                    .map { pr ->
+                        RunDetailPrUiModel(
+                            id = pr.id,
+                            distanceKey = pr.distanceKey,
+                            label = UnitFormatter.formatPrDistanceLabel(pr.distanceKey),
+                            durationMs = pr.durationMs,
+                            isCurrentBest = pr.isCurrentBest,
+                            startPointIndex = pr.startPointIndex,
+                            endPointIndex = pr.endPointIndex,
+                        )
+                    }
+
+                val activePr = prModels.firstOrNull { it.id == selectedPrId }
+                val prRange = activePr?.let {
+                    PrPointRange(
+                        startPointIndex = it.startPointIndex,
+                        endPointIndex = it.endPointIndex,
+                    )
+                }
+
+                val trackSamples = bundle.trackPoints.map { pt ->
+                    TrackPointSample(
+                        sequenceIndex = pt.sequenceIndex,
+                        segmentIndex = pt.segmentIndex,
+                        timestampMs = pt.timestampMs,
+                        latitude = pt.latitude,
+                        longitude = pt.longitude,
+                        altitudeMeters = pt.altitudeMeters,
+                        speedMps = pt.speedMps,
+                        cumulativeDistanceMeters = pt.cumulativeDistanceMeters,
+                        isMoving = pt.isMoving,
+                    )
+                }
+
+                val projectedRoute = RouteChartProjection.projectRoute(
+                    points = trackSamples,
+                    thresholdPaceSecPerKm = thresholdPace,
+                    selectedPrRange = prRange,
+                )
+
+                val fallbackRoutePoints = if (projectedRoute.routePoints.isNotEmpty()) {
+                    projectedRoute.routePoints
+                } else {
+                    run.encodedPolyline
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { encoded ->
+                            PolylineEncoder.decode(encoded).map {
+                                RoutePoint(it.latitude, it.longitude, segmentIndex = 0)
+                            }
+                        }
+                        ?: emptyList()
+                }
+
+                val chartSeries = RouteChartProjection.buildChartSeries(trackSamples)
+                val scrubSample = scrubFraction?.let { chartSeries.sampleAtFraction(it) }
+                val scrubLocation = if (scrubSample?.latitude != null && scrubSample.longitude != null) {
+                    LatLon(scrubSample.latitude, scrubSample.longitude)
+                } else {
+                    null
+                }
+
+                val storedSplits = (bundle.splitsKm + bundle.splitsMile).map { split ->
+                    SplitInput(
+                        unitType = split.unitType,
+                        splitNumber = split.splitNumber,
+                        distanceMeters = split.distanceMeters,
+                        durationMs = split.durationMs,
+                        elevationGainMeters = split.elevationGainMeters,
+                        elevationLossMeters = split.elevationLossMeters,
+                        avgGradeAdjustedPaceSecPerKm = split.avgGradeAdjustedPaceSecPerKm,
+                    )
+                }
+                val splits = RouteChartProjection.prepareSplits(
+                    storedSplits = storedSplits,
+                    trackPoints = trackSamples,
+                    activeUnit = unit,
+                )
+                val paceZones = RouteChartProjection.computePaceZoneBreakdown(
+                    trackPoints = trackSamples,
+                    thresholdPaceSecPerKm = thresholdPace,
+                )
+
+                val displayTitle = run.title.trim().ifBlank {
+                    RunFormatters.generateDefaultRunTitle(run.startedAtMs)
+                }
+
+                RunDetailLoadState.Ready(
+                    RunDetailContent(
+                        run = run,
+                        displayTitle = displayTitle,
+                        unit = unit,
+                        thresholdPaceSecPerKm = thresholdPace,
+                        shoeName = shoeName,
+                        editableShoes = editableShoes,
+                        prs = prModels,
+                        selectedPrId = activePr?.id,
+                        paceSegments = projectedRoute.segments,
+                        fallbackRoutePoints = fallbackRoutePoints,
+                        highlightedRoutePoints = projectedRoute.highlightedPoints,
+                        chartSeries = chartSeries,
+                        scrubFraction = scrubSample?.fraction,
+                        scrubSample = scrubSample,
+                        scrubLocation = scrubLocation,
+                        splits = splits,
+                        paceZones = paceZones,
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun parseRunId(savedStateHandle: SavedStateHandle): Long? {
+        val raw = savedStateHandle.get<Any?>(RUN_DETAIL_ARG_ID) ?: return null
+        return when (raw) {
+            is Long -> raw.takeIf { it > 0L }
+            is Int -> raw.toLong().takeIf { it > 0L }
+            is String -> raw.trim().toLongOrNull()?.takeIf { it > 0L }
+            else -> null
+        }
+    }
+
+    private data class DetailDbPart(
+        val run: RunEntity?,
+        val trackPoints: List<TrackPointEntity>,
+        val splitsKm: List<SplitEntity>,
+        val splitsMile: List<SplitEntity>,
+        val prs: List<PersonalRecordEntity>,
+    )
+
+    private data class FiveTuple<A, B, C, D, E>(
+        val first: A,
+        val second: B,
+        val third: C,
+        val fourth: D,
+        val fifth: E,
+    )
+}

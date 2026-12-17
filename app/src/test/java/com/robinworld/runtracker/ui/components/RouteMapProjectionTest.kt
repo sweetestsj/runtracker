@@ -3,6 +3,8 @@ package com.robinworld.runtracker.ui.components
 import androidx.compose.ui.geometry.Offset
 import com.robinworld.runtracker.domain.gps.LatLon
 import com.robinworld.runtracker.domain.gps.RoutePoint
+import com.robinworld.runtracker.domain.metrics.PaceColoredSegment
+import com.robinworld.runtracker.domain.metrics.PaceZone
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -140,5 +142,67 @@ class RouteMapProjectionTest {
         }
         assertTrue(sanitized.startOffset!!.x.isFinite() && sanitized.startOffset!!.y.isFinite())
         assertTrue(sanitized.currentOffset!!.x.isFinite() && sanitized.currentOffset!!.y.isFinite())
+    }
+
+    @Test
+    fun `projectPaceSegments projects pace colors highlight paths scrub marker and fails closed on NaN viewport`() {
+        val paceSegments = listOf(
+            PaceColoredSegment(
+                segmentIndex = 0,
+                startPoint = LatLon(37.770, -122.420),
+                endPoint = LatLon(37.775, -122.415),
+                startSequenceIndex = 0,
+                endSequenceIndex = 1,
+                speedMps = 3.0,
+                paceSecPerKm = 333.3,
+                paceZone = PaceZone.Z2_EASY,
+                normalizedIntensity = 0.5f,
+                isPrHighlighted = true,
+            ),
+            PaceColoredSegment(
+                segmentIndex = 1,
+                startPoint = LatLon(37.780, -122.410),
+                endPoint = LatLon(37.785, -122.405),
+                startSequenceIndex = 2,
+                endSequenceIndex = 3,
+                speedMps = 4.0,
+                paceSecPerKm = 250.0,
+                paceZone = PaceZone.Z5_INTERVAL,
+                normalizedIntensity = 1.0f,
+                isPrHighlighted = false,
+            ),
+        )
+        val highlightPoints = listOf(
+            RoutePoint(37.770, -122.420, segmentIndex = 0),
+            RoutePoint(37.775, -122.415, segmentIndex = 0),
+        )
+
+        val bad = RouteMapProjection.projectPaceSegments(
+            paceSegments = paceSegments,
+            fallbackPoints = emptyList(),
+            highlightedPoints = highlightPoints,
+            scrubLocation = LatLon(37.7725, -122.4175),
+            widthPx = Float.NaN,
+            heightPx = 300f,
+        )
+        assertTrue(bad.paceSegments.isEmpty())
+        assertNull(bad.scrubOffset)
+
+        val good = RouteMapProjection.projectPaceSegments(
+            paceSegments = paceSegments,
+            fallbackPoints = emptyList(),
+            highlightedPoints = highlightPoints,
+            scrubLocation = LatLon(37.7725, -122.4175),
+            widthPx = 400f,
+            heightPx = 300f,
+            zoom = Float.NaN,
+            panOffset = Offset(Float.NaN, Float.POSITIVE_INFINITY),
+        )
+        assertEquals(2, good.paceSegments.size)
+        assertEquals(1, good.highlightPaths.size)
+        assertNotNull(good.startOffset)
+        assertNotNull(good.endOffset)
+        assertNotNull(good.scrubOffset)
+        assertTrue(good.scrubOffset!!.x.isFinite() && good.scrubOffset!!.y.isFinite())
     }
 }

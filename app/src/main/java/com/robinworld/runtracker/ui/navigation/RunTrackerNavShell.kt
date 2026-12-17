@@ -18,19 +18,30 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import com.robinworld.runtracker.data.prefs.UserSettings
 import com.robinworld.runtracker.data.prefs.UserSettingsLoadState
+import com.robinworld.runtracker.ui.detail.RUN_DETAIL_ARG_ID
+import com.robinworld.runtracker.ui.detail.RunDetailCallbacks
+import com.robinworld.runtracker.ui.detail.RunDetailLoadState
+import com.robinworld.runtracker.ui.detail.RunDetailRoute
+import com.robinworld.runtracker.ui.detail.RunDetailScreen
+import com.robinworld.runtracker.ui.detail.RunDetailUiState
+import com.robinworld.runtracker.ui.history.HistoryRoute
+import com.robinworld.runtracker.ui.history.HistoryScreen
+import com.robinworld.runtracker.ui.history.HistoryScreenCallbacks
+import com.robinworld.runtracker.ui.history.HistoryUiState
 import com.robinworld.runtracker.ui.record.RecordRoute
 import com.robinworld.runtracker.ui.record.RecordScreen
 import com.robinworld.runtracker.ui.record.RecordScreenCallbacks
 import com.robinworld.runtracker.ui.record.RecordUiState
 import com.robinworld.runtracker.ui.screens.HomeScreen
 import com.robinworld.runtracker.ui.screens.MoreScreen
-import com.robinworld.runtracker.ui.screens.RunsScreen
 import com.robinworld.runtracker.ui.screens.TrendsScreen
 import com.robinworld.runtracker.ui.settings.AudioCueSettingsCallbacks
 import com.robinworld.runtracker.ui.settings.AudioCueSettingsRoute
@@ -39,6 +50,10 @@ import com.robinworld.runtracker.ui.settings.AudioCueSettingsUiState
 import dagger.hilt.internal.GeneratedComponentManager
 
 const val AUDIO_CUE_SETTINGS_ROUTE = "audio_cue_settings"
+const val RUN_DETAIL_ROUTE_BASE = "run_detail"
+const val RUN_DETAIL_ROUTE = "$RUN_DETAIL_ROUTE_BASE/{$RUN_DETAIL_ARG_ID}"
+
+fun runDetailRoute(runId: Long): String = "$RUN_DETAIL_ROUTE_BASE/$runId"
 
 @Composable
 fun RunTrackerNavShell(
@@ -47,11 +62,17 @@ fun RunTrackerNavShell(
 ) {
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
-    val isTopLevel = currentDestination?.route != AUDIO_CUE_SETTINGS_ROUTE
+    val isTopLevel = TopLevelDestination.entries.any { it.route == currentDestination?.route }
     val hasHilt = LocalContext.current.hasHiltComponentManager()
 
     val navigateToAudioCueSettings = {
         navController.navigate(AUDIO_CUE_SETTINGS_ROUTE) {
+            launchSingleTop = true
+        }
+    }
+
+    val navigateToRunDetail: (Long) -> Unit = { runId ->
+        navController.navigate(runDetailRoute(runId)) {
             launchSingleTop = true
         }
     }
@@ -109,7 +130,19 @@ fun RunTrackerNavShell(
                 HomeScreen()
             }
             composable(TopLevelDestination.RUNS.route) {
-                RunsScreen()
+                if (hasHilt) {
+                    HistoryRoute(
+                        onRunClick = navigateToRunDetail,
+                    )
+                } else {
+                    HistoryScreen(
+                        uiState = HistoryUiState(
+                            settingsState = UserSettingsLoadState.Ready(UserSettings()),
+                        ),
+                        callbacks = HistoryScreenCallbacks(),
+                        onRunClick = navigateToRunDetail,
+                    )
+                }
             }
             composable(TopLevelDestination.TRACK.route) {
                 if (hasHilt) {
@@ -128,6 +161,24 @@ fun RunTrackerNavShell(
             }
             composable(TopLevelDestination.MORE.route) {
                 MoreScreen(onOpenAudioCueSettings = navigateToAudioCueSettings)
+            }
+            composable(
+                route = RUN_DETAIL_ROUTE,
+                arguments = listOf(
+                    navArgument(RUN_DETAIL_ARG_ID) { type = NavType.StringType },
+                ),
+            ) {
+                if (hasHilt) {
+                    RunDetailRoute(
+                        onNavigateBack = { navController.popBackStack() },
+                    )
+                } else {
+                    RunDetailScreen(
+                        uiState = RunDetailUiState(loadState = RunDetailLoadState.NotFound),
+                        callbacks = RunDetailCallbacks(),
+                        onNavigateBack = { navController.popBackStack() },
+                    )
+                }
             }
             composable(AUDIO_CUE_SETTINGS_ROUTE) {
                 if (hasHilt) {

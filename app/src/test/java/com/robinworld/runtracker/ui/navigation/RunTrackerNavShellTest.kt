@@ -4,6 +4,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.navigation.compose.rememberNavController
 import com.robinworld.runtracker.ui.theme.RunTrackerTheme
 import org.junit.Rule
 import org.junit.Test
@@ -38,5 +39,30 @@ class RunTrackerNavShellTest {
             composeRule.onNodeWithTag(destination.tabTestTag).performClick()
             composeRule.onNodeWithTag(destination.screenTestTag).assertIsDisplayed()
         }
+    }
+
+    @Test
+    fun `navigating to invalid run_detail route hides bottom bar shows NotFound and pops back cleanly`() {
+        lateinit var navController: androidx.navigation.NavHostController
+        composeRule.setContent {
+            navController = rememberNavController()
+            RunTrackerTheme(dynamicColor = false) {
+                RunTrackerNavShell(navController = navController)
+            }
+        }
+
+        composeRule.onNodeWithTag(TopLevelDestination.RUNS.tabTestTag).performClick()
+        composeRule.onNodeWithTag(TopLevelDestination.RUNS.screenTestTag).assertIsDisplayed()
+
+        composeRule.runOnUiThread {
+            navController.navigate("$RUN_DETAIL_ROUTE_BASE/invalid_id")
+        }
+        composeRule.onNodeWithTag("screen_run_detail").assertIsDisplayed()
+        composeRule.onNodeWithTag("detail_not_found").assertIsDisplayed()
+        composeRule.onNodeWithTag(TopLevelDestination.RUNS.tabTestTag).assertDoesNotExist()
+
+        composeRule.onNodeWithTag("detail_not_found_back_btn").performClick()
+        composeRule.onNodeWithTag(TopLevelDestination.RUNS.screenTestTag).assertIsDisplayed()
+        composeRule.onNodeWithTag(TopLevelDestination.RUNS.tabTestTag).assertIsDisplayed()
     }
 }
