@@ -608,13 +608,40 @@ class RunTrackingControllerIntegrationTest {
             assertNull(controller.liveState.value.selectedShoeId)
             assertFalse(shoeId == controller.liveState.value.selectedShoeId)
 
-            // Live DataStore update propagates to controller settings
+            // Live DataStore update propagates to controller settings and voice cues
             userSettingsRepository.setCueTriggerMode(CueTriggerMode.TIME)
             userSettingsRepository.setCueTimeIntervalSeconds(45)
+            userSettingsRepository.setDistanceUnit(DistanceUnit.MILE)
             awaitOnMain {
                 controller.liveState.value.settings.cueTriggerMode == CueTriggerMode.TIME &&
-                    controller.liveState.value.settings.cueTimeIntervalSeconds == 45
+                    controller.liveState.value.settings.cueTimeIntervalSeconds == 45 &&
+                    controller.liveState.value.settings.distanceUnit == DistanceUnit.MILE
             }
+
+            // Advance moving GPS track >= 45s so TIME cue speaks in miles
+            controller.onLocationFix(
+                RawGpsFix(
+                    timestampMs = clock.currentMs,
+                    latitude = latAtNorth(0.0),
+                    longitude = baseLon,
+                    accuracyMeters = 4f,
+                    reportedSpeedMps = 4.0f,
+                ),
+            )
+            clock.currentMs += 46_000L
+            controller.onLocationFix(
+                RawGpsFix(
+                    timestampMs = clock.currentMs,
+                    latitude = latAtNorth(184.0),
+                    longitude = baseLon,
+                    accuracyMeters = 4f,
+                    reportedSpeedMps = 4.0f,
+                ),
+            )
+            assertTrue(
+                "Expected spoken cue to use miles/per mile, got: ${fakeTts.spokenTexts}",
+                fakeTts.spokenTexts.any { it.contains("mile") },
+            )
 
             controller.discardCurrentRun()
         }

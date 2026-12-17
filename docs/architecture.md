@@ -38,6 +38,8 @@ Canonical storage units: distances in meters (`Double`), elevations in meters (`
 
 ### Pure Domain Engines (`domain/`)
 All modules under `domain/` are 100% pure Kotlin with zero `android.*` or `androidx.*` imports, deterministic, `<1 ms`, and fail-closed on invalid/untrusted inputs:
+- `domain/analytics/`:
+  - `DashboardAnalytics`: Deterministic pure-core dashboard aggregator taking `RunSummaryInput`s, `weeklyGoalMeters`, `todayEpochDay`, `zoneOffsetSeconds`, and `VolumeRange` (`W4`, `W12`, `Y1`) with zero hidden system clock/timezone state; computes current ISO week (Mon–Sun) goal progress, running streak (with yesterday grace & multi-run day deduplication), `W4`/`W12`/`Y1` volume buckets (`Locale.ROOT`), 16-week (`112`-day Mon–Sun) GitHub-style intensity (`0..4`) heatmap, and latest `CTL`/`ATL`/`TSB` form status (`Fresh`, `Optimal`, `Productive`, `Fatigued`, `Overreaching`, `No Data`) via `PmcCalculator`.
 - `domain/gps/`:
   - `GeoMath`: Coordinate validation (`lat in -90..90`, `lon in -180..180`) and Haversine distance in meters.
   - `GpsFilter`: Stateful GPS stream processor rejecting invalid coordinates, non-monotonic timestamps, `accuracy > 25m` (or `<= 0` / non-finite), and speed jumps `> 12.0 m/s`; suppresses stationary micro-jitter (`< max(3.0, accuracy * 0.5)`) while anchoring position; increments `segmentIndex` cleanly on `onPause()`/`onResume()` without teleport distance; computes weighted rolling pace over a 10–15s / 50–100m window; supports `restoreFromPoints` for crash recovery.
@@ -58,22 +60,26 @@ All modules under `domain/` are 100% pure Kotlin with zero `android.*` or `andro
 - `domain/training/`:
   - `RtssCalculator`: `IF = ngpSpeedMps / thresholdSpeedMps` and `rTSS = (movingTimeSec / 3600) * IF^2 * 100`.
   - `PmcCalculator`: Daily `CTL` (42d EMA), `ATL` (7d EMA), and `TSB = CTL_{t-1} - ATL_{t-1}` with multi-day rest gaps and same-day rTSS summation.
+  - `ThresholdPaceEstimator`: Estimates `thresholdPaceSecPerKm` from current-best PRs using physiological equivalence factors (`10K` 1.00x, `5K` 1.05x, `HALF_MARATHON` 0.95x, `1MI` 1.12x, `1K` 1.16x, `MARATHON` 0.89x), preferring `10K` > `5K` > `HALF_MARATHON`, clamped to `[150.0, 720.0]` sec/km and failing closed to `null` when no qualifying PRs exist.
 - `domain/tracking/`:
   - `RunSessionEngine`: Pure deterministic state machine (`IDLE`, `RECORDING`, `PAUSED`, `AUTO_PAUSED`, `FINISHED`) orchestrating `GpsFilter`, `ElevationSmoother`, `AudioCueScheduler`, auto-pause/auto-resume, manual pause/resume, 1s `onTick` progression, live `updateSettings`, `restoreFromCrash`, `RoutePoint` segment tracking, and `finish` summary generation.
   - `RunFormatters`: Pure `Locale.ROOT` formatters for clock durations, distances, paces, elevation gain, audio cue summaries, and time-of-day default run titles.
 
 ### Foreground Service, GPS & Audio (`service/`)
 - `VoiceCueSpeaker.kt`: Wraps `TtsEngine` and `AudioFocusController` with lock serialization and monotonic `utteranceGen++` guards.
-- `RunTrackingController.kt`: Singleton coordinator sharing `StateFlow<LiveRunUiState>` between `RunTrackingService` and `RecordViewModel`, guarded by monotonic `sessionGen++` and mutexes.
+- `RunTrackingController.kt`: Singleton coordinator sharing `StateFlow<LiveRunUiState>` between `RunTrackingService` and `RecordViewModel`, guarded by monotonic `sessionGen++` and mutexes; observes live `UserSettings` updates including `KM`/`MILE` unit switches into `AudioCueScheduler` / `CuePhraseFormatter`.
 - `RunTrackingService.kt`: `@AndroidEntryPoint` foreground location service with 1s ticker, self-stop lifecycle, and live notification updates.
 - `BatteryOptimizationHelper.kt`: Safely queries/launches battery optimization exemptions with fallback intents.
 
-### UI Shell, Recorder, History & Detail (`ui/`)
+### UI Shell, Dashboard, Recorder, History, Detail & Settings (`ui/`)
 - `ui/theme/`: Material 3 light/dark `RunTrackerTheme` (`Color.kt`, `Type.kt`, `Theme.kt`).
-- `ui/components/RouteMapCanvas.kt`: Offline Compose `Canvas` route renderers (`RouteMapProjection`, `RouteMapCanvas`, lightweight `RouteThumbnailCanvas` for history cards, and `PaceColoredRouteMapCanvas` with `Z1`–`Z5` pace colors, `segmentIndex` break preservation, PR segment highlight overlay, chart scrub marker, pan/zoom, and recenter).
-- `ui/history/`: `HistoryViewModel` (`@HiltViewModel`) & `HistoryScreen` (`HistoryRoute`) providing anti-flash unit formatting, chronological completed-run feed, decoded polyline thumbnails, search bar, `PRs`/`RunType`/`Shoe` filter chips, PR badges, empty states, and navigation to activity detail.
-- `ui/detail/`: `RunDetailViewModel` (`@HiltViewModel`), `RunDetailScreen` (`RunDetailRoute`), and `ActivityCharts` (`ActivityChartsSection`, `SplitsTableCard`, `PaceZoneBreakdownCard`) providing monotonic `loadGen++`-guarded reactive loading, pace-colored interactive route map + clickable PR segment highlight chips, summary metrics grid, synchronized touch-scrubbing elevation & pace `Canvas` charts, unit-reactive splits table with visual pace bars, `Z1`–`Z5` pace zone breakdown, edit metadata dialog (`title`, `notes`, `runType`, `shoeId`), cascade delete confirmation dialog (promoting next-best PRs & updating shoe mileage without `"Run not found"` flicker), and Milestone 6 GPX export hook.
+- `ui/components/RouteMapCanvas.kt`: Offline Compose `Canvas` route renderers (`RouteMapProjection`, `RouteMapCanvas`, `RouteThumbnailCanvas`, and `PaceColoredRouteMapCanvas`).
+- `ui/dashboard/`: `DashboardViewModel` (`@HiltViewModel`) & `DashboardScreen` (`DashboardRoute`) with anti-flash `UserSettingsLoadState`, weekly goal progress + streak badge, interactive `4W`/`12W`/`1Y` Compose `Canvas` volume bar chart, 16-week (`112`-day) activity heatmap, Fitness/Fatigue/Form PMC card (tapping opens `Trends`), up to 5 recent run cards with polyline thumbnails (tapping opens `run_detail/{runId}`), and empty state CTA to `Track`.
+- `ui/history/`: `HistoryViewModel` (`@HiltViewModel`) & `HistoryScreen` (`HistoryRoute`) providing anti-flash unit formatting, chronological completed-run feed, decoded polyline thumbnails, search bar, `PRs`/`RunType`/`Shoe` filter chips (clearing deleted shoe filters automatically), PR badges, empty states, and navigation to activity detail.
+- `ui/detail/`: `RunDetailViewModel` (`@HiltViewModel`), `RunDetailScreen` (`RunDetailRoute`), and `ActivityCharts` providing monotonic `loadGen++`-guarded reactive loading, pace-colored interactive route map + clickable PR segment highlight chips, summary metrics grid, synchronized touch-scrubbing elevation & pace `Canvas` charts, unit-reactive splits table with visual pace bars, `Z1`–`Z5` pace zone breakdown, edit metadata dialog, cascade delete confirmation dialog, and Milestone 6 GPX export hook.
 - `ui/record/`: `RecordScreen` & `RecordViewModel` covering Crash Recovery, Pre-Run, Active Recording, and Post-Run Save.
-- `ui/settings/`: `AudioCueSettingsScreen` & `AudioCueSettingsViewModel`.
-- `ui/navigation/`: 5-tab Material 3 `NavigationBar` + `NavHost` (`Home`, `Runs` -> `HistoryRoute`, `Track` -> `RecordRoute`, `Trends`, `More`) plus `run_detail/{runId}` (fail-closed `"Run not found"` on invalid/missing IDs) and `audio_cue_settings` sub-routes.
-- `ui/screens/`: `MoreScreen` (linking to Audio Cue Settings) and clean placeholder screens for `Home` and `Trends`.
+- `ui/settings/`:
+  - `GeneralSettingsViewModel` & `GeneralSettingsScreen`: `km`/`mi` unit toggle (syncing live to all screens and voice cues), `mm:ss` threshold pace editor + `"Estimate from PRs"` powered by `ThresholdPaceEstimator`, weekly distance goal presets & decimal input, Auto-Pause toggle & speed threshold chips, Keep Screen On switch, and live Battery Optimization check/launcher — guarded by serialized `Mutex` + `editGen++` counters against stale DataStore overwrites.
+  - `AudioCueSettingsScreen` & `AudioCueSettingsViewModel`.
+- `ui/navigation/`: 5-tab Material 3 `NavigationBar` + `NavHost` (`Home` -> `DashboardRoute`, `Runs` -> `HistoryRoute`, `Track` -> `RecordRoute`, `Trends`, `More`) plus `run_detail/{runId}`, `general_settings`, and `audio_cue_settings` sub-routes.
+- `ui/screens/`: `MoreScreen` (linking to General Settings, Audio Cue Settings, and Milestone 5/6 placeholders) and `TrendsScreen` placeholder (Milestone 5).
