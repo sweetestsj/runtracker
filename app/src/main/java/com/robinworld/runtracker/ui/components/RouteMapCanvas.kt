@@ -36,10 +36,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.robinworld.runtracker.domain.gps.GeoMath
 import com.robinworld.runtracker.domain.gps.LatLon
+import com.robinworld.runtracker.domain.gps.RoutePoint
 import kotlin.math.cos
 import kotlin.math.max
 
 data class ProjectedRouteGeometry(
+    val segments: List<List<Offset>>,
     val polylineOffsets: List<Offset>,
     val startOffset: Offset?,
     val currentOffset: Offset?,
@@ -47,7 +49,7 @@ data class ProjectedRouteGeometry(
 
 object RouteMapProjection {
     fun project(
-        points: List<LatLon>,
+        points: List<RoutePoint>,
         currentLocation: LatLon?,
         widthPx: Float,
         heightPx: Float,
@@ -55,20 +57,22 @@ object RouteMapProjection {
         zoom: Float = 1f,
         panOffset: Offset = Offset.Zero,
     ): ProjectedRouteGeometry {
-        if (widthPx <= 1f || heightPx <= 1f) {
-            return ProjectedRouteGeometry(emptyList(), null, null)
+        if (!widthPx.isFinite() || !heightPx.isFinite() || widthPx <= 1f || heightPx <= 1f) {
+            return ProjectedRouteGeometry(emptyList(), emptyList(), null, null)
         }
 
         val validRoute = points.filter { GeoMath.isValidCoordinate(it) }
         val validCurrent = currentLocation?.takeIf { GeoMath.isValidCoordinate(it) }
 
         val allCoords = ArrayList<LatLon>(validRoute.size + 1)
-        allCoords.addAll(validRoute)
+        for (pt in validRoute) {
+            allCoords.add(pt.toLatLon())
+        }
         if (validCurrent != null) {
             allCoords.add(validCurrent)
         }
         if (allCoords.isEmpty()) {
-            return ProjectedRouteGeometry(emptyList(), null, null)
+            return ProjectedRouteGeometry(emptyList(), emptyList(), null, null)
         }
 
         var minLat = Double.POSITIVE_INFINITY
@@ -89,10 +93,12 @@ object RouteMapProjection {
         val spanX = (maxLon - minLon) * cosLat
         val spanY = (maxLat - minLat)
 
-        val safePadding = paddingFraction.coerceIn(0.02f, 0.35f)
+        val safePadding = if (paddingFraction.isFinite()) paddingFraction.coerceIn(0.02f, 0.35f) else 0.14f
         val usableWidth = widthPx * (1f - 2f * safePadding)
         val usableHeight = heightPx * (1f - 2f * safePadding)
         val safeZoom = if (zoom.isFinite()) zoom.coerceIn(0.5f, 12f) else 1f
+        val safePanX = if (panOffset.x.isFinite()) panOffset.x else 0f
+        val safePanY = if (panOffset.y.isFinite()) panOffset.y else 0f
 
         val scale = if (spanX <= 1e-8 && spanY <= 1e-8) {
             1.0
@@ -101,24 +107,48 @@ object RouteMapProjection {
             val scaleY = if (spanY > 1e-8) usableHeight / spanY else Double.POSITIVE_INFINITY
             minOf(scaleX, scaleY)
         }
-
-        val canvasCenterX = widthPx / 2f + panOffset.x
-        val canvasCenterY = heightPx / 2f + panOffset.y
-
-        fun toOffset(coord: LatLon): Offset {
-            val dx = (coord.longitude - centerLon) * cosLat * scale * safeZoom
-            val dy = (coord.latitude - centerLat) * scale * safeZoom
-            val px = (canvasCenterX + dx).toFloat()
-            val py = (canvasCenterY - dy).toFloat()
-            return Offset(px, py)
+        if (!scale.isFinite()) {
+            return ProjectedRouteGeometry(emptyList(), emptyList(), null, null)
         }
 
-        val projectedRoute = validRoute.map(::toOffset)
-        val startOffset = projectedRoute.firstOrNull()
-        val endOrCurrentOffset = validCurrent?.let(::toOffset) ?: projectedRoute.lastOrNull()
+        val canvasCenterX = widthPx / 2f + safePanX
+        val canvasCenterY = heightPx / 2f + safePanY
+
+        fun toOffset(lat: Double, lon: Double): Offset? {
+            val dx = (lon - centerLon) * cosLat * scale * safeZoom
+            val dy = (lat - centerLat) * scale * safeZoom
+            val px = (canvasCenterX + dx).toFloat()
+            val py = (canvasCenterY - dy).toFloat()
+            return if (px.isFinite() && py.isFinite()) Offset(px, py) else null
+        }
+
+        val groupedSegments = ArrayList<List<Offset>>()
+        var currentSegmentIndex: Int? = null
+        var currentSegment = ArrayList<Offset>()
+        for (pt in validRoute) {
+            val offset = toOffset(pt.latitude, pt.longitude) ?: continue
+            if (currentSegmentIndex == null || pt.segmentIndex == currentSegmentIndex) {
+                currentSegmentIndex = pt.segmentIndex
+                currentSegment.add(offset)
+            } else {
+                if (currentSegment.isNotEmpty()) {
+                    groupedSegments.add(currentSegment)
+                }
+                currentSegmentIndex = pt.segmentIndex
+                currentSegment = ArrayList<Offset>().apply { add(offset) }
+            }
+        }
+        if (currentSegment.isNotEmpty()) {
+            groupedSegments.add(currentSegment)
+        }
+
+        val flatOffsets = groupedSegments.flatten()
+        val startOffset = flatOffsets.firstOrNull()
+        val endOrCurrentOffset = validCurrent?.let { toOffset(it.latitude, it.longitude) } ?: flatOffsets.lastOrNull()
 
         return ProjectedRouteGeometry(
-            polylineOffsets = projectedRoute,
+            segments = groupedSegments,
+            polylineOffsets = flatOffsets,
             startOffset = startOffset,
             currentOffset = endOrCurrentOffset,
         )
@@ -127,7 +157,7 @@ object RouteMapProjection {
 
 @Composable
 fun RouteMapCanvas(
-    points: List<LatLon>,
+    points: List<RoutePoint>,
     modifier: Modifier = Modifier,
     currentLocation: LatLon? = null,
     interactive: Boolean = true,
@@ -158,12 +188,15 @@ fun RouteMapCanvas(
                 if (interactive) {
                     Modifier.pointerInput(Unit) {
                         detectTransformGestures { _, pan, gestureZoom, _ ->
-                            val nextZoom = (zoom * gestureZoom).coerceIn(0.8f, 8f)
-                            zoom = nextZoom
-                            panOffset = Offset(
-                                x = (panOffset.x + pan.x).coerceIn(-size.width.toFloat(), size.width.toFloat()),
-                                y = (panOffset.y + pan.y).coerceIn(-size.height.toFloat(), size.height.toFloat()),
-                            )
+                            if (gestureZoom.isFinite() && gestureZoom > 0f) {
+                                zoom = (zoom * gestureZoom).coerceIn(0.8f, 8f)
+                            }
+                            if (pan.x.isFinite() && pan.y.isFinite()) {
+                                panOffset = Offset(
+                                    x = (panOffset.x + pan.x).coerceIn(-size.width.toFloat(), size.width.toFloat()),
+                                    y = (panOffset.y + pan.y).coerceIn(-size.height.toFloat(), size.height.toFloat()),
+                                )
+                            }
                         }
                     }
                 } else {
@@ -205,15 +238,21 @@ fun RouteMapCanvas(
                 panOffset = panOffset,
             )
 
-            if (projected.polylineOffsets.size >= 2) {
-                val path = Path().apply {
-                    val first = projected.polylineOffsets.first()
-                    moveTo(first.x, first.y)
-                    for (i in 1 until projected.polylineOffsets.size) {
-                        val pt = projected.polylineOffsets[i]
-                        lineTo(pt.x, pt.y)
+            val segmentPaths = projected.segments.mapNotNull { segmentOffsets ->
+                if (segmentOffsets.size >= 2) {
+                    Path().apply {
+                        val first = segmentOffsets.first()
+                        moveTo(first.x, first.y)
+                        for (i in 1 until segmentOffsets.size) {
+                            val pt = segmentOffsets[i]
+                            lineTo(pt.x, pt.y)
+                        }
                     }
+                } else {
+                    null
                 }
+            }
+            for (path in segmentPaths) {
                 drawPath(
                     path = path,
                     color = routeCasingColor,
@@ -223,6 +262,8 @@ fun RouteMapCanvas(
                         join = StrokeJoin.Round,
                     ),
                 )
+            }
+            for (path in segmentPaths) {
                 drawPath(
                     path = path,
                     color = routeColor,
@@ -232,6 +273,21 @@ fun RouteMapCanvas(
                         join = StrokeJoin.Round,
                     ),
                 )
+            }
+            for (segmentOffsets in projected.segments) {
+                if (segmentOffsets.size == 1) {
+                    val pt = segmentOffsets.first()
+                    drawCircle(
+                        color = routeCasingColor,
+                        radius = 7f,
+                        center = pt,
+                    )
+                    drawCircle(
+                        color = routeColor,
+                        radius = 4f,
+                        center = pt,
+                    )
+                }
             }
 
             projected.startOffset?.let { start ->

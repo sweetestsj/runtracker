@@ -99,10 +99,17 @@ class GpsFilter(
 
     fun currentMovingTimeMs(): Long = movingTimeMs
 
+    fun isPaused(): Boolean = isPaused
+
+    fun lastTimestampMs(): Long? = lastTimestampMs
+
+    fun lastAnchor(): LatLon? = if (hasAcceptedFix) LatLon(lastMovingAnchorLat, lastMovingAnchorLon) else null
+
     fun restoreFromPoints(
         points: List<FilteredTrackPoint>,
         initialMovingTimeMs: Long,
         paused: Boolean,
+        breakSegment: Boolean = false,
     ) {
         isPaused = paused
         startNewSegmentOnNextFix = false
@@ -143,16 +150,28 @@ class GpsFilter(
         cumulativeDistanceMeters = last.cumulativeDistanceMeters
         movingTimeMs = maxOf(initialMovingTimeMs.coerceAtLeast(0L), last.movingTimeMs)
 
-        for (pt in validPoints) {
-            if (pt.segmentIndex == currentSegmentIndex && pt.isMoving) {
-                rollingMovingPoints.addLast(pt)
+        if (breakSegment) {
+            startNewSegment()
+        } else {
+            for (pt in validPoints) {
+                if (pt.segmentIndex == currentSegmentIndex && pt.isMoving) {
+                    rollingMovingPoints.addLast(pt)
+                }
             }
+            trimRollingWindow()
         }
-        trimRollingWindow()
     }
 
     fun updateConfig(newConfig: GpsFilterConfig) {
         config = newConfig
+    }
+
+    fun startNewSegment() {
+        if (hasAcceptedFix && !startNewSegmentOnNextFix) {
+            currentSegmentIndex += 1
+            startNewSegmentOnNextFix = true
+            rollingMovingPoints.clear()
+        }
     }
 
     fun onPause() {
@@ -163,11 +182,7 @@ class GpsFilter(
     fun onResume() {
         if (!isPaused) return
         isPaused = false
-        if (hasAcceptedFix && !startNewSegmentOnNextFix) {
-            currentSegmentIndex += 1
-            startNewSegmentOnNextFix = true
-            rollingMovingPoints.clear()
-        }
+        startNewSegment()
     }
 
     fun process(fix: RawGpsFix): GpsFilterResult {

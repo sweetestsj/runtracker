@@ -195,4 +195,84 @@ class AudioCueSettingsTest {
         }
         composeRule.onNodeWithTag("audio_cue_master_switch").assertIsOff()
     }
+
+    @Test
+    fun `rapid multi-digit custom cadence typing and negative empty overflow inputs validate cleanly in DISTANCE and TIME modes`() {
+        composeRule.setContent {
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            RunTrackerTheme(dynamicColor = false) {
+                AudioCueSettingsScreen(
+                    uiState = uiState,
+                    callbacks = AudioCueSettingsCallbacks(
+                        onAudioCuesEnabledChanged = viewModel::setAudioCuesEnabled,
+                        onTriggerModeSelected = viewModel::setCueTriggerMode,
+                        onDistancePresetSelected = viewModel::selectDistancePreset,
+                        onCustomDistanceChanged = viewModel::onCustomDistanceInputChanged,
+                        onTimePresetSelected = viewModel::selectTimePreset,
+                        onCustomTimeChanged = viewModel::onCustomTimeInputChanged,
+                        onSpeakDistanceChanged = viewModel::setCueSpeakDistance,
+                        onSpeakDurationChanged = viewModel::setCueSpeakDuration,
+                        onSpeakIntervalPaceChanged = viewModel::setCueSpeakIntervalPace,
+                        onSpeakAvgPaceChanged = viewModel::setCueSpeakAvgPace,
+                        onSpeakCurrentPaceChanged = viewModel::setCueSpeakCurrentPace,
+                        onSpeakElevationGainChanged = viewModel::setCueSpeakElevationGain,
+                        onSpeakRunEventsChanged = viewModel::setCueSpeakRunEvents,
+                        onSpeechRateChanged = viewModel::setCueSpeechRate,
+                        onTestCueClicked = viewModel::testCue,
+                    ),
+                )
+            }
+        }
+
+        // Wait for Ready
+        composeRule.waitUntil(3_000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            viewModel.uiState.value.settingsOrNull != null
+        }
+
+        // Rapid multi-digit typing "2" -> "25" -> "250" must never overwrite mid-typing
+        val distInput = composeRule.onNodeWithTag("cue_custom_distance_input").performScrollTo()
+        distInput.performTextReplacement("2")
+        distInput.performTextReplacement("25")
+        distInput.performTextReplacement("250")
+        assertEquals("250", viewModel.uiState.value.customDistanceInput)
+
+        composeRule.waitUntil(3_000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            runBlocking { repo.settings.first().cueDistanceIntervalMeters == 250 }
+        }
+        assertEquals("250", viewModel.uiState.value.customDistanceInput)
+
+        // Negative, empty, and overflow inputs in DISTANCE mode show error and preserve 250m
+        listOf("-5", "", "999999999999").forEach { invalid ->
+            distInput.performTextReplacement(invalid)
+            composeRule.onNodeWithText("Enter an integer >= 1").assertIsDisplayed()
+            assertEquals(250, runBlocking { repo.settings.first().cueDistanceIntervalMeters })
+        }
+
+        // Switch to TIME mode and verify rapid multi-digit typing ("4" -> "45" -> "450") + invalid inputs
+        composeRule.onNodeWithTag("cue_mode_time").performScrollTo().performClick()
+        composeRule.waitUntil(3_000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            runBlocking { repo.settings.first().cueTriggerMode == CueTriggerMode.TIME }
+        }
+
+        val timeInput = composeRule.onNodeWithTag("cue_custom_time_input").performScrollTo()
+        timeInput.performTextReplacement("4")
+        timeInput.performTextReplacement("45")
+        timeInput.performTextReplacement("450")
+        assertEquals("450", viewModel.uiState.value.customTimeInput)
+
+        composeRule.waitUntil(3_000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            runBlocking { repo.settings.first().cueTimeIntervalSeconds == 450 }
+        }
+        assertEquals("450", viewModel.uiState.value.customTimeInput)
+
+        listOf("0", "-5", "", "999999999999").forEach { invalid ->
+            timeInput.performTextReplacement(invalid)
+            composeRule.onNodeWithText("Enter an integer >= 1").assertIsDisplayed()
+            assertEquals(450, runBlocking { repo.settings.first().cueTimeIntervalSeconds })
+        }
+    }
 }

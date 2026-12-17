@@ -16,7 +16,7 @@ import androidx.room.PrimaryKey
         ),
     ],
     indices = [
-        Index(value = ["runId", "sequenceIndex"]),
+        Index(value = ["runId", "sequenceIndex"], unique = true),
     ],
 )
 data class TrackPointEntity(

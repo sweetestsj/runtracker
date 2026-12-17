@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class AudioCueSettingsUiState(
     val loadState: UserSettingsLoadState = UserSettingsLoadState.Loading,
@@ -33,9 +35,13 @@ data class AudioCueSettingsUiState(
 private data class DraftValidationState(
     val customDistanceInput: String? = null,
     val customDistanceError: String? = null,
+    val pendingDistanceWrites: Int = 0,
+    val distanceEditGen: Long = 0L,
+    val lastSyncedDistance: Int? = null,
     val customTimeInput: String? = null,
     val customTimeError: String? = null,
-    val lastSyncedDistance: Int? = null,
+    val pendingTimeWrites: Int = 0,
+    val timeEditGen: Long = 0L,
     val lastSyncedTime: Int? = null,
     val lastTestCuePhrase: String? = null,
 )
@@ -47,6 +53,8 @@ class AudioCueSettingsViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val draftState = MutableStateFlow(DraftValidationState())
+    private val distanceWriteMutex = Mutex()
+    private val timeWriteMutex = Mutex()
 
     val uiState: StateFlow<AudioCueSettingsUiState> = combine(
         userSettingsRepository.settingsState,
@@ -54,16 +62,22 @@ class AudioCueSettingsViewModel @Inject constructor(
     ) { loadState, draft ->
         val ready = (loadState as? UserSettingsLoadState.Ready)?.settings
         val distInput = when {
-            draft.customDistanceInput != null &&
-                (ready == null || draft.lastSyncedDistance == ready.cueDistanceIntervalMeters || draft.customDistanceError != null) ->
-                draft.customDistanceInput
+            draft.customDistanceInput != null && (
+                ready == null ||
+                    draft.pendingDistanceWrites > 0 ||
+                    draft.customDistanceError != null ||
+                    draft.lastSyncedDistance == ready.cueDistanceIntervalMeters
+                ) -> draft.customDistanceInput
             ready != null -> ready.cueDistanceIntervalMeters.toString()
             else -> UserSettings.DEFAULT_CUE_DISTANCE_INTERVAL_METERS.toString()
         }
         val timeInput = when {
-            draft.customTimeInput != null &&
-                (ready == null || draft.lastSyncedTime == ready.cueTimeIntervalSeconds || draft.customTimeError != null) ->
-                draft.customTimeInput
+            draft.customTimeInput != null && (
+                ready == null ||
+                    draft.pendingTimeWrites > 0 ||
+                    draft.customTimeError != null ||
+                    draft.lastSyncedTime == ready.cueTimeIntervalSeconds
+                ) -> draft.customTimeInput
             ready != null -> ready.cueTimeIntervalSeconds.toString()
             else -> UserSettings.DEFAULT_CUE_TIME_INTERVAL_SECONDS.toString()
         }
@@ -95,16 +109,7 @@ class AudioCueSettingsViewModel @Inject constructor(
 
     fun selectDistancePreset(meters: Int) {
         val clean = UserSettingsMapper.sanitizeCueDistanceIntervalMeters(meters)
-        draftState.update {
-            it.copy(
-                customDistanceInput = clean.toString(),
-                customDistanceError = null,
-                lastSyncedDistance = clean,
-            )
-        }
-        viewModelScope.launch {
-            userSettingsRepository.setCueDistanceIntervalMeters(clean)
-        }
+        persistDistanceInterval(rawInput = clean.toString(), value = clean)
     }
 
     fun onCustomDistanceInputChanged(raw: String) {
@@ -115,34 +120,17 @@ class AudioCueSettingsViewModel @Inject constructor(
                 it.copy(
                     customDistanceInput = raw,
                     customDistanceError = "Enter an integer >= 1",
+                    distanceEditGen = it.distanceEditGen + 1L,
                 )
             }
             return
         }
-        draftState.update {
-            it.copy(
-                customDistanceInput = raw,
-                customDistanceError = null,
-                lastSyncedDistance = parsed,
-            )
-        }
-        viewModelScope.launch {
-            userSettingsRepository.setCueDistanceIntervalMeters(parsed)
-        }
+        persistDistanceInterval(rawInput = raw, value = parsed)
     }
 
     fun selectTimePreset(seconds: Int) {
         val clean = UserSettingsMapper.sanitizeCueTimeIntervalSeconds(seconds)
-        draftState.update {
-            it.copy(
-                customTimeInput = clean.toString(),
-                customTimeError = null,
-                lastSyncedTime = clean,
-            )
-        }
-        viewModelScope.launch {
-            userSettingsRepository.setCueTimeIntervalSeconds(clean)
-        }
+        persistTimeInterval(rawInput = clean.toString(), value = clean)
     }
 
     fun onCustomTimeInputChanged(raw: String) {
@@ -153,19 +141,67 @@ class AudioCueSettingsViewModel @Inject constructor(
                 it.copy(
                     customTimeInput = raw,
                     customTimeError = "Enter an integer >= 1",
+                    timeEditGen = it.timeEditGen + 1L,
                 )
             }
             return
         }
+        persistTimeInterval(rawInput = raw, value = parsed)
+    }
+
+    private fun persistDistanceInterval(rawInput: String, value: Int) {
+        var editGen = 0L
         draftState.update {
+            val nextGen = it.distanceEditGen + 1L
+            editGen = nextGen
             it.copy(
-                customTimeInput = raw,
-                customTimeError = null,
-                lastSyncedTime = parsed,
+                customDistanceInput = rawInput,
+                customDistanceError = null,
+                pendingDistanceWrites = it.pendingDistanceWrites + 1,
+                distanceEditGen = nextGen,
+                lastSyncedDistance = value,
             )
         }
         viewModelScope.launch {
-            userSettingsRepository.setCueTimeIntervalSeconds(parsed)
+            try {
+                distanceWriteMutex.withLock {
+                    if (draftState.value.distanceEditGen == editGen) {
+                        userSettingsRepository.setCueDistanceIntervalMeters(value)
+                    }
+                }
+            } finally {
+                draftState.update {
+                    it.copy(pendingDistanceWrites = (it.pendingDistanceWrites - 1).coerceAtLeast(0))
+                }
+            }
+        }
+    }
+
+    private fun persistTimeInterval(rawInput: String, value: Int) {
+        var editGen = 0L
+        draftState.update {
+            val nextGen = it.timeEditGen + 1L
+            editGen = nextGen
+            it.copy(
+                customTimeInput = rawInput,
+                customTimeError = null,
+                pendingTimeWrites = it.pendingTimeWrites + 1,
+                timeEditGen = nextGen,
+                lastSyncedTime = value,
+            )
+        }
+        viewModelScope.launch {
+            try {
+                timeWriteMutex.withLock {
+                    if (draftState.value.timeEditGen == editGen) {
+                        userSettingsRepository.setCueTimeIntervalSeconds(value)
+                    }
+                }
+            } finally {
+                draftState.update {
+                    it.copy(pendingTimeWrites = (it.pendingTimeWrites - 1).coerceAtLeast(0))
+                }
+            }
         }
     }
 

@@ -1,5 +1,8 @@
 package com.robinworld.runtracker.ui.record
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -14,6 +17,7 @@ import com.robinworld.runtracker.data.prefs.CueTriggerMode
 import com.robinworld.runtracker.data.prefs.DistanceUnit
 import com.robinworld.runtracker.data.prefs.UserSettings
 import com.robinworld.runtracker.domain.gps.LatLon
+import com.robinworld.runtracker.domain.gps.RoutePoint
 import com.robinworld.runtracker.domain.tracking.RunSessionSnapshot
 import com.robinworld.runtracker.domain.tracking.RunSessionState
 import com.robinworld.runtracker.domain.tracking.RunSessionSummary
@@ -130,7 +134,7 @@ class RecordScreenTest {
                     avgPaceSecPerKm = 310.7, // ~8:20 /mi
                     currentPaceSecPerKm = null,
                     elevationGainMeters = 30.0, // ~98 ft
-                    routePoints = listOf(LatLon(37.77, -122.41), LatLon(37.78, -122.41)),
+                    routePoints = listOf(RoutePoint(37.77, -122.41, 0), RoutePoint(37.78, -122.41, 0)),
                 ),
             ),
         )
@@ -252,7 +256,7 @@ class RecordScreenTest {
                     ngpSecPerKm = 243.9,
                     rtss = 14.0,
                     encodedPolyline = "_p~iF~ps|U",
-                    routePoints = listOf(LatLon(37.77, -122.41), LatLon(37.78, -122.41)),
+                    routePoints = listOf(RoutePoint(37.77, -122.41, 0), RoutePoint(37.78, -122.41, 0)),
                     defaultTitle = "Morning Run",
                     selectedShoeId = null,
                     newPrs = listOf(NewPrUiModel("1K", 250_000L)),
@@ -291,5 +295,67 @@ class RecordScreenTest {
 
         composeRule.onNodeWithTag("post_run_discard_btn").performScrollTo().performClick()
         assertTrue(discarded)
+    }
+
+    @Test
+    fun `quick cue picker validates negative empty overflow inputs in DISTANCE and TIME modes and clears stale errors on mode or settings change`() {
+        var applied: Triple<CueTriggerMode, Int?, Int?>? = null
+        var currentSettings by mutableStateOf(
+            UserSettings(
+                audioCuesEnabled = true,
+                cueTriggerMode = CueTriggerMode.DISTANCE,
+                cueDistanceIntervalMeters = 500,
+                cueTimeIntervalSeconds = 120,
+            ),
+        )
+
+        composeRule.setContent {
+            RunTrackerTheme(dynamicColor = false) {
+                RecordScreen(
+                    uiState = RecordUiState(
+                        live = LiveRunUiState(
+                            sessionState = RunSessionState.IDLE,
+                            settings = currentSettings,
+                        ),
+                    ),
+                    callbacks = RecordScreenCallbacks(
+                        onApplyQuickCueConfig = { m, d, t -> applied = Triple(m, d, t) },
+                    ),
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("audio_cue_summary_chip").performScrollTo().performClick()
+        composeRule.onNodeWithTag("quick_cue_picker_dialog").assertIsDisplayed()
+
+        // Negative, empty, and overflow in DISTANCE mode show error
+        listOf("-5", "", "999999999999").forEach { bad ->
+            composeRule.onNodeWithTag("quick_cue_custom_input").performTextReplacement(bad)
+            composeRule.onNodeWithTag("quick_cue_apply_btn").performClick()
+            composeRule.onNodeWithText("Enter an integer >= 1").assertIsDisplayed()
+        }
+
+        // Settings emission while dialog is open resets stale error cleanly
+        currentSettings = currentSettings.copy(cueDistanceIntervalMeters = 1_000)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Enter an integer >= 1").assertDoesNotExist()
+
+        // Switch to TIME mode, test invalid inputs ("0", "-5", "", "999999999999"), mode switch reset, and valid apply ("90")
+        composeRule.onNodeWithTag("quick_cue_mode_time").performClick()
+        listOf("0", "-5", "", "999999999999").forEach { bad ->
+            composeRule.onNodeWithTag("quick_cue_custom_input").performTextReplacement(bad)
+            composeRule.onNodeWithTag("quick_cue_apply_btn").performClick()
+            composeRule.onNodeWithText("Enter an integer >= 1").assertIsDisplayed()
+        }
+
+        // Switching mode clears stale error
+        composeRule.onNodeWithTag("quick_cue_mode_distance").performClick()
+        composeRule.onNodeWithText("Enter an integer >= 1").assertDoesNotExist()
+
+        // Switch back to TIME and apply 90s
+        composeRule.onNodeWithTag("quick_cue_mode_time").performClick()
+        composeRule.onNodeWithTag("quick_cue_custom_input").performTextReplacement("90")
+        composeRule.onNodeWithTag("quick_cue_apply_btn").performClick()
+        assertEquals(Triple(CueTriggerMode.TIME, null, 90), applied)
     }
 }

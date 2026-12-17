@@ -3,10 +3,14 @@ package com.robinworld.runtracker.service
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioManager
+import android.speech.tts.TextToSpeech
 import androidx.test.core.app.ApplicationProvider
 import com.robinworld.runtracker.data.prefs.DistanceUnit
 import com.robinworld.runtracker.data.prefs.UserSettings
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -17,6 +21,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowTextToSpeech
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -29,6 +34,7 @@ class VoiceCueSpeakerTest {
         var stopCalls = 0
         var shutdownCalls = 0
         var shouldFailSpeak = false
+        var isStoppedOrShutdown = false
 
         override fun setOnUtteranceCompletedListener(listener: UtteranceListener) {
             this.listener = listener
@@ -41,7 +47,7 @@ class VoiceCueSpeakerTest {
         override fun setLanguage(locale: Locale): Boolean = true
 
         override fun speak(text: String, utteranceId: String): Boolean {
-            if (shouldFailSpeak) return false
+            if (shouldFailSpeak || isStoppedOrShutdown) return false
             spokenItems.add(utteranceId to text)
             return true
         }
@@ -51,19 +57,27 @@ class VoiceCueSpeakerTest {
         }
 
         override fun shutdown() {
+            isStoppedOrShutdown = true
             shutdownCalls++
         }
     }
 
-    private class CountingAudioFocusController : AudioFocusController {
+    private class CountingAudioFocusController(
+        var grantFocus: Boolean = true,
+    ) : AudioFocusController {
         var requestCount = 0
         var abandonCount = 0
         var active = false
 
         override fun requestTransientDuckFocus(): Boolean {
             requestCount++
-            active = true
-            return true
+            return if (grantFocus) {
+                active = true
+                true
+            } else {
+                active = false
+                false
+            }
         }
 
         override fun abandonFocus() {
@@ -193,5 +207,120 @@ class VoiceCueSpeakerTest {
         val countBeforeShutdownSpeak = fakeTts.spokenItems.size
         speaker.speak("After shutdown")
         assertEquals(countBeforeShutdownSpeak, fakeTts.spokenItems.size)
+    }
+
+    @Test
+    fun `requestTransientDuckFocus failure does not prevent speech or call abandonFocus`() {
+        val focus = CountingAudioFocusController(grantFocus = false)
+        val fakeTts = FakeTtsEngine()
+        val speaker = VoiceCueSpeaker(fakeTts, focus)
+
+        speaker.speak("Cue without audio focus")
+        assertEquals(1, focus.requestCount)
+        assertFalse(focus.active)
+        assertEquals(1, fakeTts.spokenItems.size)
+        assertEquals(0, focus.abandonCount)
+
+        val id = fakeTts.spokenItems.single().first
+        fakeTts.listener!!.onDone(id)
+        assertEquals(0, focus.abandonCount)
+
+        speaker.setMuted(true)
+        speaker.shutdown()
+        assertEquals(0, focus.abandonCount)
+    }
+
+    @Test
+    fun `shutdown mid-utterance abandons focus once and ignores late onDone or onError callbacks`() {
+        val focus = CountingAudioFocusController()
+        val fakeTts = FakeTtsEngine()
+        val speaker = VoiceCueSpeaker(fakeTts, focus)
+
+        speaker.speak("Mid-utterance cue")
+        val id = fakeTts.spokenItems.single().first
+        assertTrue(focus.active)
+
+        speaker.shutdown()
+        assertFalse(focus.active)
+        assertEquals(1, focus.abandonCount)
+        assertEquals(1, fakeTts.stopCalls)
+        assertEquals(1, fakeTts.shutdownCalls)
+
+        // Late completion/error callbacks after shutdown must NOT double-abandon focus
+        fakeTts.listener!!.onDone(id)
+        fakeTts.listener!!.onError(id)
+        assertEquals(1, focus.abandonCount)
+
+        // Repeated shutdown is idempotent
+        speaker.shutdown()
+        assertEquals(1, fakeTts.shutdownCalls)
+    }
+
+    @Test
+    fun `AndroidTtsEngine init failure cleans up tts and prevents subsequent speak calls from leaking audio focus`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val engine = AndroidTtsEngine(context)
+        val focus = CountingAudioFocusController()
+        val speaker = VoiceCueSpeaker(engine, focus)
+
+        // First speak creates TextToSpeech instance (pending init) and requests focus
+        speaker.speak("First cue before init failure")
+        assertTrue(focus.active)
+        val lastTts = ShadowTextToSpeech.getLastTextToSpeechInstance()
+        assertNotNull(lastTts)
+
+        // Simulate TextToSpeech.OnInitListener receiving ERROR -> must abandon focus immediately & null out tts
+        Shadows.shadowOf(lastTts).onInitListener.onInit(TextToSpeech.ERROR)
+        assertFalse("Pending utterance focus must be abandoned on init failure", focus.active)
+        assertEquals(1, focus.abandonCount)
+
+        // Subsequent speak() calls must immediately return false from AndroidTtsEngine and never leak focus!
+        speaker.speak("Second cue after init failure")
+        assertFalse("Focus must not leak after TTS init failure", focus.active)
+        assertEquals(2, focus.abandonCount)
+        assertTrue(Shadows.shadowOf(lastTts).isShutdown)
+    }
+
+    @Test
+    fun `concurrent speak setMuted and shutdown never speak after shutdown or leave dangling audio focus`() {
+        val focus = CountingAudioFocusController()
+        val fakeTts = FakeTtsEngine()
+        val speaker = VoiceCueSpeaker(fakeTts, focus)
+
+        val executor = Executors.newFixedThreadPool(4)
+        val startLatch = CountDownLatch(1)
+        val doneLatch = CountDownLatch(3)
+
+        executor.submit {
+            startLatch.await()
+            repeat(50) { i ->
+                speaker.speak("Cue $i")
+            }
+            doneLatch.countDown()
+        }
+        executor.submit {
+            startLatch.await()
+            repeat(50) { i ->
+                speaker.setMuted(i % 2 == 0)
+            }
+            doneLatch.countDown()
+        }
+        executor.submit {
+            startLatch.await()
+            Thread.sleep(2)
+            speaker.shutdown()
+            doneLatch.countDown()
+        }
+
+        startLatch.countDown()
+        assertTrue(doneLatch.await(5, TimeUnit.SECONDS))
+        executor.shutdownNow()
+
+        // After shutdown completes, no speech is active and focus is NOT held
+        assertFalse(focus.active)
+        val countAtShutdown = fakeTts.spokenItems.size
+        speaker.speak("Post shutdown")
+        assertEquals(countAtShutdown, fakeTts.spokenItems.size)
+        assertFalse(focus.active)
     }
 }

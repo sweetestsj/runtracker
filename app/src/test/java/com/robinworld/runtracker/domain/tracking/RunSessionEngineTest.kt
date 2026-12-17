@@ -169,27 +169,39 @@ class RunSessionEngineTest {
         val movingAtAutoPause = slow3.snapshot.movingTimeMs
 
         // Ticking while AUTO_PAUSED advances elapsedTimeMs ONLY, never movingTimeMs
-        val tickWhileAutoPaused = engine.onTick(27_000L)
+        val tickWhileAutoPaused = engine.onTick(47_000L)
         assertEquals(RunSessionState.AUTO_PAUSED, tickWhileAutoPaused.snapshot.state)
-        assertEquals(27_000L, tickWhileAutoPaused.snapshot.elapsedTimeMs)
+        assertEquals(47_000L, tickWhileAutoPaused.snapshot.elapsedTimeMs)
         assertEquals(movingAtAutoPause, tickWhileAutoPaused.snapshot.movingTimeMs)
 
-        // Moving again at 30s (+12m in 3s = 4.0 m/s) -> AUTO_RESUME!
+        // Moving again at 50s (+12m north, 4.0 m/s) -> AUTO_RESUME in segment 1 WITHOUT adding 33s auto-pause downtime!
         val resumeFix = engine.onLocationFix(
-            RawGpsFix(30_000L, latAtNorthMeters(52.0), baseLon, accuracyMeters = 4f, reportedSpeedMps = 4.0f),
-            30_000L,
+            RawGpsFix(50_000L, latAtNorthMeters(52.0), baseLon, accuracyMeters = 4f, reportedSpeedMps = 4.0f),
+            50_000L,
         )
         assertEquals(RunSessionState.RECORDING, resumeFix.snapshot.state)
         val autoResumeCue = resumeFix.cues.single() as SessionCue.Event
         assertEquals(RunEventType.AUTO_RESUME, autoResumeCue.eventType)
-        assertEquals(52.0, resumeFix.snapshot.distanceMeters, 1.5)
-        assertTrue(resumeFix.snapshot.movingTimeMs > movingAtAutoPause)
+        assertEquals(1, resumeFix.acceptedPoint!!.segmentIndex)
+        assertEquals(movingAtAutoPause, resumeFix.snapshot.movingTimeMs)
+        assertEquals(40.0, resumeFix.snapshot.distanceMeters, 1.5)
+
+        // Subsequent fix in segment 1 (+12m in 3s = 4.0 m/s) advances movingTimeMs by 3s and preserves accurate rolling pace (~250 sec/km)
+        val postResumeFix = engine.onLocationFix(
+            RawGpsFix(53_000L, latAtNorthMeters(64.0), baseLon, accuracyMeters = 4f, reportedSpeedMps = 4.0f),
+            53_000L,
+        )
+        assertEquals(movingAtAutoPause + 3_000L, postResumeFix.snapshot.movingTimeMs)
+        assertEquals(52.0, postResumeFix.snapshot.distanceMeters, 1.5)
+        assertNotNull(postResumeFix.acceptedPoint?.rollingPaceSecPerKm)
+        assertEquals(250.0, postResumeFix.acceptedPoint!!.rollingPaceSecPerKm!!, 5.0)
     }
 
     @Test
     fun `manual pause and resume isolate segmentIndex without adding teleport distance and onTick triggers time cues`() {
         val engine = RunSessionEngine()
         val settings = UserSettings(
+            autoPauseEnabled = false,
             audioCuesEnabled = true,
             cueTriggerMode = CueTriggerMode.TIME,
             cueTimeIntervalSeconds = 30,
@@ -417,36 +429,201 @@ class RunSessionEngineTest {
             existingPoints = restoredPoints,
             wasPaused = false,
             settings = settings,
+            nowMs = 31_000L,
         )
         assertEquals(RunSessionState.RECORDING, restored.snapshot.state)
+        assertEquals(25_000L, restored.snapshot.movingTimeMs)
 
-        // Continue moving immediately
-        val cont = engine.onLocationFix(
+        // First fix after crash starts segment 1 cleanly without bridging the crash gap
+        val contAnchor = engine.onLocationFix(
             RawGpsFix(31_000L, latAtNorthMeters(120.0), baseLon, accuracyMeters = 4f, reportedSpeedMps = 4.0f),
             31_000L,
         )
+        assertEquals(1, contAnchor.acceptedPoint!!.segmentIndex)
+        assertEquals(100.0, contAnchor.snapshot.distanceMeters, 1.0)
+        assertEquals(25_000L, contAnchor.snapshot.movingTimeMs)
+
+        // Second fix in segment 1 advances distance (+20m -> 120m) and movingTime (+5s -> 30s)
+        val cont = engine.onLocationFix(
+            RawGpsFix(36_000L, latAtNorthMeters(140.0), baseLon, accuracyMeters = 4f, reportedSpeedMps = 4.0f),
+            36_000L,
+        )
         assertEquals(120.0, cont.snapshot.distanceMeters, 1.0)
+        assertEquals(30_000L, cont.snapshot.movingTimeMs)
 
         // Trigger AUTO_PAUSED (2s sustained low speed)
-        engine.onLocationFix(RawGpsFix(33_000L, latAtNorthMeters(120.0), baseLon, accuracyMeters = 4f, reportedSpeedMps = 0.0f), 33_000L)
-        engine.onLocationFix(RawGpsFix(36_000L, latAtNorthMeters(120.0), baseLon, accuracyMeters = 4f, reportedSpeedMps = 0.0f), 36_000L)
+        engine.onLocationFix(RawGpsFix(38_000L, latAtNorthMeters(140.0), baseLon, accuracyMeters = 4f, reportedSpeedMps = 0.0f), 38_000L)
+        engine.onLocationFix(RawGpsFix(41_000L, latAtNorthMeters(140.0), baseLon, accuracyMeters = 4f, reportedSpeedMps = 0.0f), 41_000L)
         assertEquals(RunSessionState.AUTO_PAUSED, engine.state())
 
         // Single teleport spike 5km away during AUTO_PAUSED MUST be rejected!
         val spike = engine.onLocationFix(
-            RawGpsFix(38_000L, latAtNorthMeters(5_120.0), baseLon, accuracyMeters = 4f, reportedSpeedMps = 4.0f),
-            38_000L,
+            RawGpsFix(43_000L, latAtNorthMeters(5_140.0), baseLon, accuracyMeters = 4f, reportedSpeedMps = 4.0f),
+            43_000L,
         )
         assertEquals(GpsRejectReason.IMPOSSIBLE_SPEED, spike.rejectReason)
         assertEquals(RunSessionState.AUTO_PAUSED, spike.snapshot.state)
 
         // Two consistent fixes 500m away (e.g. walked indoors while auto-paused) recover via re-anchor without adding 500m teleport
         val walk2 = engine.onLocationFix(
-            RawGpsFix(41_000L, latAtNorthMeters(5_132.0), baseLon, accuracyMeters = 4f, reportedSpeedMps = 4.0f),
-            41_000L,
+            RawGpsFix(46_000L, latAtNorthMeters(5_152.0), baseLon, accuracyMeters = 4f, reportedSpeedMps = 4.0f),
+            46_000L,
         )
         assertEquals(RunSessionState.RECORDING, walk2.snapshot.state)
         assertEquals(120.0, walk2.snapshot.distanceMeters, 1.0)
+        assertEquals(2, walk2.acceptedPoint!!.segmentIndex)
+    }
+
+    @Test
+    fun `restoreFromCrash clamps movingTimeMs to elapsedTimeMs and anchors nowMs across 1 hour gap`() {
+        val engine = RunSessionEngine()
+        val restoredPoints = listOf(
+            FilteredTrackPoint(
+                sequenceIndex = 0,
+                segmentIndex = 0,
+                timestampMs = 1_000L,
+                latitude = latAtNorthMeters(0.0),
+                longitude = baseLon,
+                altitudeMeters = null,
+                accuracyMeters = 4f,
+                speedMps = 4.0f,
+                cumulativeDistanceMeters = 0.0,
+                movingTimeMs = 0L,
+                elapsedTimeMs = 0L,
+                isMoving = true,
+                rollingPaceSecPerKm = null,
+            ),
+            FilteredTrackPoint(
+                sequenceIndex = 1,
+                segmentIndex = 0,
+                timestampMs = 41_000L,
+                latitude = latAtNorthMeters(160.0),
+                longitude = baseLon,
+                altitudeMeters = null,
+                accuracyMeters = 4f,
+                speedMps = 4.0f,
+                cumulativeDistanceMeters = 160.0,
+                movingTimeMs = 0L,
+                elapsedTimeMs = 40_000L,
+                isMoving = true,
+                rollingPaceSecPerKm = null,
+            ),
+        )
+
+        // Inconsistent DB row (initialMovingMs 95_000 > initialElapsedMs 40_000) + 1 hour crash gap
+        val oneHourLaterMs = 41_000L + 3_600_000L
+        val restored = engine.restoreFromCrash(
+            runId = 77L,
+            startedAtMs = 1_000L,
+            initialElapsedMs = 40_000L,
+            initialMovingMs = 95_000L,
+            existingPoints = restoredPoints,
+            wasPaused = false,
+            settings = UserSettings(),
+            nowMs = oneHourLaterMs,
+        )
+        assertEquals(40_000L, restored.snapshot.movingTimeMs)
+        assertEquals(3_640_000L, restored.snapshot.elapsedTimeMs)
+        assertTrue(restored.snapshot.movingTimeMs <= restored.snapshot.elapsedTimeMs)
+
+        // Next tick 1s later adds ONLY 1s (not 1 hour!)
+        val tick = engine.onTick(oneHourLaterMs + 1_000L)
+        assertEquals(41_000L, tick.snapshot.movingTimeMs)
+        assertEquals(3_641_000L, tick.snapshot.elapsedTimeMs)
+
+        // Next fix 10km away after crash starts segment 1 without IMPOSSIBLE_SPEED lockout
+        val postFix = engine.onLocationFix(
+            RawGpsFix(oneHourLaterMs + 2_000L, latAtNorthMeters(10_160.0), baseLon, accuracyMeters = 4f, reportedSpeedMps = 4.0f),
+            nowMs = oneHourLaterMs + 2_000L,
+        )
+        assertNotNull(postFix.acceptedPoint)
+        assertEquals(1, postFix.acceptedPoint!!.segmentIndex)
+        assertEquals(160.0, postFix.snapshot.distanceMeters, 0.5)
+    }
+
+    @Test
+    fun `onTick transitions to AUTO_PAUSED when stationary without fixes and auto-resumes without reportedSpeedMps`() {
+        val engine = RunSessionEngine(autoPauseDelayMs = 5_000L)
+        val settings = UserSettings(
+            autoPauseEnabled = true,
+            autoPauseSpeedThresholdMps = 0.8f,
+            audioCuesEnabled = true,
+            cueSpeakRunEvents = true,
+        )
+        engine.start(5L, 0L, settings)
+
+        // Run 40m in 10s
+        engine.onLocationFix(RawGpsFix(0L, latAtNorthMeters(0.0), baseLon, accuracyMeters = 4f, reportedSpeedMps = 4.0f), 0L)
+        engine.onLocationFix(RawGpsFix(10_000L, latAtNorthMeters(40.0), baseLon, accuracyMeters = 4f, reportedSpeedMps = 4.0f), 10_000L)
+
+        // Case A: runner stands completely still and FusedLocation stops emitting fixes (minUpdateDistanceMeters = 2f)
+        for (sec in 11..14) {
+            val tick = engine.onTick(sec * 1_000L)
+            assertEquals(RunSessionState.RECORDING, tick.snapshot.state)
+        }
+        val autoPausedTick = engine.onTick(15_000L)
+        assertEquals(RunSessionState.AUTO_PAUSED, autoPausedTick.snapshot.state)
+        assertEquals(14_000L, autoPausedTick.snapshot.movingTimeMs)
+        assertEquals(RunEventType.AUTO_PAUSE, (autoPausedTick.cues.single() as SessionCue.Event).eventType)
+
+        // Remain AUTO_PAUSED for 60s
+        val heldTick = engine.onTick(75_000L)
+        assertEquals(RunSessionState.AUTO_PAUSED, heldTick.snapshot.state)
+        assertEquals(14_000L, heldTick.snapshot.movingTimeMs)
+
+        // Resume moving WITHOUT reportedSpeedMps (null): two fixes 1.5s apart trigger AUTO_RESUME cleanly!
+        val firstMove = engine.onLocationFix(
+            RawGpsFix(76_500L, latAtNorthMeters(45.5), baseLon, accuracyMeters = 4f, reportedSpeedMps = null),
+            76_500L,
+        )
+        assertEquals(RunSessionState.AUTO_PAUSED, firstMove.snapshot.state)
+
+        val secondMove = engine.onLocationFix(
+            RawGpsFix(78_000L, latAtNorthMeters(51.0), baseLon, accuracyMeters = 4f, reportedSpeedMps = null),
+            78_000L,
+        )
+        assertEquals(RunSessionState.RECORDING, secondMove.snapshot.state)
+        assertEquals(1, secondMove.acceptedPoint!!.segmentIndex)
+        assertEquals(14_000L, secondMove.snapshot.movingTimeMs)
+        assertEquals(RunEventType.AUTO_RESUME, (secondMove.cues.single() as SessionCue.Event).eventType)
+
+        // Case B: slow fix sets lowSpeedStartMs at 80s, then GPS stops emitting -> onTick auto-pauses at 85s
+        val slow = engine.onLocationFix(
+            RawGpsFix(80_000L, latAtNorthMeters(51.2), baseLon, accuracyMeters = 4f, reportedSpeedMps = 0.2f),
+            80_000L,
+        )
+        assertEquals(RunSessionState.RECORDING, slow.snapshot.state)
+        assertEquals(RunSessionState.RECORDING, engine.onTick(84_000L).snapshot.state)
+        val pausedFromSlowTick = engine.onTick(85_000L)
+        assertEquals(RunSessionState.AUTO_PAUSED, pausedFromSlowTick.snapshot.state)
+    }
+
+    @Test
+    fun `routePoints preserves segmentIndex breaks across pauses even at identical coordinates and rejects pre-start fixes`() {
+        val engine = RunSessionEngine()
+        engine.start(8L, 10_000L, UserSettings(autoPauseEnabled = false))
+
+        // Stale pre-start fix must be rejected
+        val stale = engine.onLocationFix(
+            RawGpsFix(9_000L, latAtNorthMeters(500.0), baseLon, accuracyMeters = 4f),
+            10_000L,
+        )
+        assertEquals(GpsRejectReason.NON_MONOTONIC_TIMESTAMP, stale.rejectReason)
+        assertEquals(0, stale.snapshot.trackPointCount)
+
+        // Segment 0
+        engine.onLocationFix(RawGpsFix(10_000L, latAtNorthMeters(0.0), baseLon, accuracyMeters = 4f), 10_000L)
+        engine.onLocationFix(RawGpsFix(20_000L, latAtNorthMeters(40.0), baseLon, accuracyMeters = 4f), 20_000L)
+
+        // Pause and resume at the EXACT SAME coordinate -> segment 1 point must NOT be deduplicated away!
+        engine.pause(20_000L)
+        engine.resume(30_000L)
+        engine.onLocationFix(RawGpsFix(30_000L, latAtNorthMeters(40.0), baseLon, accuracyMeters = 4f), 30_000L)
+        val seg1Next = engine.onLocationFix(RawGpsFix(40_000L, latAtNorthMeters(80.0), baseLon, accuracyMeters = 4f), 40_000L)
+
+        val route = seg1Next.snapshot.routePoints
+        assertEquals(4, route.size)
+        assertEquals(listOf(0, 0, 1, 1), route.map { it.segmentIndex })
     }
 
     @Test

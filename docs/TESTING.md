@@ -14,7 +14,15 @@
 - Every bug found in QA or production must include a dedicated regression test before merge.
 - `testOptions.unitTests.isIncludeAndroidResources = true` allows Robolectric real-runtime tests to execute inside `./gradlew test` on CI without an emulator.
 - `DomainPurityTest` enforces zero `android.*` or `androidx.*` imports across all `domain/` Kotlin sources.
-- Regression suites explicitly lock in PR recomputation on run deletion/artifact save, `OnConflictStrategy.ABORT` FK safety, `ShoeRepository` default-shoe concurrency/nonexistent-ID guards, `runId` normalization, `-0.0` normalization, `Locale.ROOT` enum parsing, DataStore `updateSettings`/non-finite clamping, `VoiceCueSpeaker` `utteranceGen` stale callback focus guard, crash-recovery monotonic moving time reconstruction, and explicit `"No shoe"` selection preservation.
+- Current suite baseline: **123 tests across 27 test suites** (`0` failures, `0` errors, `0` skipped).
+- Regression suites explicitly lock in:
+  - PR recomputation on run deletion/artifact save, `OnConflictStrategy.ABORT` FK safety, `ShoeRepository` default-shoe concurrency/nonexistent-ID guards, `runId` normalization, `-0.0` normalization, `Locale.ROOT` enum parsing, DataStore `updateSettings`/non-finite clamping.
+  - `IN_PROGRESS` crash recovery clamping `movingTimeMs <= elapsedTimeMs`, anchoring `nowMs` without downtime inflation on Resume or Finish & Save, persisting `RunStatus.PAUSED` on recovered finish, and enforcing `segmentIndex` break on crash.
+  - Auto-Pause `GpsFilter` pause/resume isolation (zero retroactive `movingTimeMs` inflation or rolling-pace poisoning), stationary `onTick()` auto-pause when GPS stops emitting, no-reported-speed auto-resume, and stale pre-start GPS fix rejection on rapid `Start -> Finish -> Discard -> Start`.
+  - `RouteMapProjection` `segmentIndex` break isolation and `NaN`/non-finite viewport/padding/zoom/pan guards.
+  - Atomic `RunRepository.flushActiveRunBatch` Room transaction rollback, `TrackPointEntity` unique `(runId, sequenceIndex)` + `OnConflictStrategy.IGNORE` retry idempotency, and `RunTrackingController` flush error resilience without killing service loops.
+  - `VoiceCueSpeaker` lock serialization across `speak`/`setMuted`/`shutdown`/`onDone`/`onError`, focus-denial resilience, mid-utterance `shutdown()` focus cleanup, and `AndroidTtsEngine` init-failure cleanup with zero focus leak.
+  - `AudioCueScheduler.restore()` (`DISTANCE`/`TIME`) + `Long` overflow guards, `AudioCueSettingsViewModel` rapid multi-digit custom cadence persistence + negative/empty/overflow validation, `AudioCueQuickPickerDialog` stale error reset, `LiveRunUiState.hasExplicitShoeSelection` `"No shoe"` preservation across ViewModel recreation, and `RunTrackingService` active recording + `IDLE` pause/resume self-stop lifecycle.
 
 ## Running Tests
 

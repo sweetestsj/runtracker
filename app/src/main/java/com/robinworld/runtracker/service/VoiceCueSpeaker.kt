@@ -49,6 +49,7 @@ class AndroidTtsEngine @Inject constructor(
 
     private var tts: TextToSpeech? = null
     private var isInitialized = false
+    private var hasInitFailed = false
     private var isShutdown = false
     private var listener: UtteranceListener? = null
     private var speechRate: Float = UserSettings.DEFAULT_CUE_SPEECH_RATE
@@ -57,54 +58,84 @@ class AndroidTtsEngine @Inject constructor(
     private var pendingText: String? = null
     private var pendingUtteranceId: String? = null
 
+    private fun configureTtsInstance(instance: TextToSpeech) {
+        instance.setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build(),
+        )
+        instance.setLanguage(preferredLocale)
+        instance.setSpeechRate(speechRate)
+    }
+
     private fun ensureTts(): TextToSpeech? {
-        synchronized(lock) {
-            if (isShutdown) return null
+        var failedInstanceToClose: TextToSpeech? = null
+        val createdOrExisting = synchronized(lock) {
+            if (isShutdown || hasInitFailed) return null
             tts?.let { return it }
 
-            val created = TextToSpeech(appContext) { status ->
-                val toSpeakText: String?
-                val toSpeakId: String?
-                val activeListener: UtteranceListener?
-                val instance: TextToSpeech?
-                synchronized(lock) {
-                    instance = tts
-                    activeListener = listener
-                    if (isShutdown || instance == null) {
-                        pendingText = null
-                        pendingUtteranceId = null
-                        return@TextToSpeech
+            var syncInitStatus: Int? = null
+            val created = runCatching {
+                TextToSpeech(appContext) { status ->
+                    val toSpeakText: String?
+                    val toSpeakId: String?
+                    val activeListener: UtteranceListener?
+                    val instance: TextToSpeech?
+                    var failedAsyncInstance: TextToSpeech? = null
+                    synchronized(lock) {
+                        if (isShutdown) {
+                            pendingText = null
+                            pendingUtteranceId = null
+                            return@TextToSpeech
+                        }
+                        val current = tts
+                        if (current == null) {
+                            syncInitStatus = status
+                            return@TextToSpeech
+                        }
+                        instance = current
+                        activeListener = listener
+                        if (status == TextToSpeech.SUCCESS) {
+                            isInitialized = true
+                            hasInitFailed = false
+                            configureTtsInstance(current)
+                            toSpeakText = pendingText
+                            toSpeakId = pendingUtteranceId
+                            pendingText = null
+                            pendingUtteranceId = null
+                        } else {
+                            isInitialized = false
+                            hasInitFailed = true
+                            failedAsyncInstance = current
+                            tts = null
+                            toSpeakText = null
+                            toSpeakId = pendingUtteranceId
+                            pendingText = null
+                            pendingUtteranceId = null
+                        }
                     }
-                    if (status == TextToSpeech.SUCCESS) {
-                        isInitialized = true
-                        instance.setAudioAttributes(
-                            AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                .build(),
-                        )
-                        instance.setLanguage(preferredLocale)
-                        instance.setSpeechRate(speechRate)
-                        toSpeakText = pendingText
-                        toSpeakId = pendingUtteranceId
-                        pendingText = null
-                        pendingUtteranceId = null
-                    } else {
-                        isInitialized = false
-                        toSpeakText = null
-                        toSpeakId = pendingUtteranceId
-                        pendingText = null
-                        pendingUtteranceId = null
+                    if (failedAsyncInstance != null) {
+                        runCatching { failedAsyncInstance.stop() }
+                        runCatching { failedAsyncInstance.shutdown() }
+                        if (toSpeakId != null) {
+                            activeListener?.onError(toSpeakId)
+                        }
+                    } else if (status == TextToSpeech.SUCCESS && toSpeakText != null && toSpeakId != null && instance != null) {
+                        val result = speakInternal(instance, toSpeakText, toSpeakId)
+                        if (!result) {
+                            activeListener?.onError(toSpeakId)
+                        }
                     }
                 }
-                if (status == TextToSpeech.SUCCESS && toSpeakText != null && toSpeakId != null && instance != null) {
-                    val result = speakInternal(instance, toSpeakText, toSpeakId)
-                    if (!result) {
-                        activeListener?.onError(toSpeakId)
-                    }
-                } else if (status != TextToSpeech.SUCCESS && toSpeakId != null) {
-                    activeListener?.onError(toSpeakId)
-                }
+            }.getOrNull()
+
+            if (created == null) {
+                hasInitFailed = true
+                isInitialized = false
+                pendingText = null
+                pendingUtteranceId = null
+                return null
             }
 
             created.setOnUtteranceProgressListener(
@@ -141,9 +172,35 @@ class AndroidTtsEngine @Inject constructor(
                     }
                 },
             )
-            tts = created
-            return created
+
+            when (syncInitStatus) {
+                null -> {
+                    tts = created
+                    created
+                }
+                TextToSpeech.SUCCESS -> {
+                    isInitialized = true
+                    hasInitFailed = false
+                    configureTtsInstance(created)
+                    tts = created
+                    created
+                }
+                else -> {
+                    isInitialized = false
+                    hasInitFailed = true
+                    tts = null
+                    pendingText = null
+                    pendingUtteranceId = null
+                    failedInstanceToClose = created
+                    null
+                }
+            }
         }
+        if (failedInstanceToClose != null) {
+            runCatching { failedInstanceToClose?.stop() }
+            runCatching { failedInstanceToClose?.shutdown() }
+        }
+        return createdOrExisting
     }
 
     override fun setOnUtteranceCompletedListener(listener: UtteranceListener) {
@@ -173,7 +230,7 @@ class AndroidTtsEngine @Inject constructor(
     override fun speak(text: String, utteranceId: String): Boolean {
         val instance = ensureTts() ?: return false
         val ready = synchronized(lock) {
-            if (isShutdown) return false
+            if (isShutdown || hasInitFailed || tts !== instance) return false
             if (!isInitialized) {
                 pendingText = text
                 pendingUtteranceId = utteranceId
@@ -303,28 +360,24 @@ class VoiceCueSpeaker @Inject constructor(
     }
 
     fun setMuted(muted: Boolean) {
-        var shouldAbandon = false
         synchronized(lock) {
             _isMuted.value = muted
             if (muted) {
                 utteranceGen += 1L
                 activeUtteranceId = null
-                shouldAbandon = hasAudioFocus
-                hasAudioFocus = false
-            }
-        }
-        if (muted) {
-            ttsEngine.stop()
-            if (shouldAbandon) {
-                audioFocusController.abandonFocus()
+                ttsEngine.stop()
+                if (hasAudioFocus) {
+                    hasAudioFocus = false
+                    audioFocusController.abandonFocus()
+                }
             }
         }
     }
 
-    fun toggleMuted(): Boolean {
+    fun toggleMuted(): Boolean = synchronized(lock) {
         val next = !_isMuted.value
         setMuted(next)
-        return next
+        next
     }
 
     fun speak(
@@ -334,32 +387,24 @@ class VoiceCueSpeaker @Inject constructor(
         if (text.isBlank()) return
         val cleanRate = UserSettingsMapper.sanitizeCueSpeechRate(speechRate)
 
-        val gen: Long
-        val utteranceId: String
         synchronized(lock) {
             if (isShutdown || _isMuted.value) return
             utteranceGen += 1L
-            gen = utteranceGen
-            utteranceId = "$UTTERANCE_PREFIX$gen"
+            val gen = utteranceGen
+            val utteranceId = "$UTTERANCE_PREFIX$gen"
             activeUtteranceId = utteranceId
             if (!hasAudioFocus) {
                 hasAudioFocus = audioFocusController.requestTransientDuckFocus()
             }
-        }
 
-        ttsEngine.setSpeechRate(cleanRate)
-        val queued = ttsEngine.speak(text, utteranceId)
-        if (!queued) {
-            var abandonOnFailure = false
-            synchronized(lock) {
-                if (utteranceGen == gen && activeUtteranceId == utteranceId) {
-                    activeUtteranceId = null
-                    abandonOnFailure = hasAudioFocus
+            ttsEngine.setSpeechRate(cleanRate)
+            val queued = ttsEngine.speak(text, utteranceId)
+            if (!queued && utteranceGen == gen && activeUtteranceId == utteranceId) {
+                activeUtteranceId = null
+                if (hasAudioFocus) {
                     hasAudioFocus = false
+                    audioFocusController.abandonFocus()
                 }
-            }
-            if (abandonOnFailure) {
-                audioFocusController.abandonFocus()
             }
         }
     }
@@ -394,34 +439,31 @@ class VoiceCueSpeaker @Inject constructor(
     }
 
     fun shutdown() {
-        val shouldAbandon: Boolean
         synchronized(lock) {
+            if (isShutdown) return
             isShutdown = true
             utteranceGen += 1L
             activeUtteranceId = null
-            shouldAbandon = hasAudioFocus
-            hasAudioFocus = false
-        }
-        ttsEngine.stop()
-        ttsEngine.shutdown()
-        if (shouldAbandon) {
-            audioFocusController.abandonFocus()
+            ttsEngine.stop()
+            ttsEngine.shutdown()
+            if (hasAudioFocus) {
+                hasAudioFocus = false
+                audioFocusController.abandonFocus()
+            }
         }
     }
 
     private fun handleUtteranceTerminal(utteranceId: String) {
-        var shouldAbandon = false
         synchronized(lock) {
             if (utteranceId != activeUtteranceId) {
                 // Stale callback from superseded utterance; ignore safely
                 return
             }
             activeUtteranceId = null
-            shouldAbandon = hasAudioFocus
-            hasAudioFocus = false
-        }
-        if (shouldAbandon) {
-            audioFocusController.abandonFocus()
+            if (hasAudioFocus) {
+                hasAudioFocus = false
+                audioFocusController.abandonFocus()
+            }
         }
     }
 

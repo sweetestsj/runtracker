@@ -166,7 +166,13 @@ fun RecordRoute(
             onSelectPreRunShoe = viewModel::selectPreRunShoe,
             onApplyQuickCueConfig = viewModel::applyQuickCueConfig,
             onOpenFullAudioSettings = onOpenAudioCueSettings,
-            onResumeRecoveredRun = viewModel::resumeRecoveredRun,
+            onResumeRecoveredRun = { runId ->
+                if (hasLocationPermissions(context)) {
+                    viewModel.resumeRecoveredRun(runId)
+                } else {
+                    permissionLauncher.launch(requiredTrackingPermissions())
+                }
+            },
             onFinishRecoveredRun = viewModel::finishRecoveredRun,
             onDiscardRecoveredRun = viewModel::discardRecoveredRun,
             onPostRunTitleChanged = viewModel::onPostRunTitleChanged,
@@ -995,7 +1001,7 @@ private fun AudioCueQuickPickerDialog(
     var timeInput by remember(settings) {
         mutableStateOf(settings.cueTimeIntervalSeconds.toString())
     }
-    var inputError by remember { mutableStateOf<String?>(null) }
+    var inputError by remember(settings, mode) { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,

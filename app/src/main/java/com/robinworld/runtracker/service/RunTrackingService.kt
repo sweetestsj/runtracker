@@ -17,6 +17,7 @@ import com.robinworld.runtracker.domain.tracking.RunFormatters
 import com.robinworld.runtracker.domain.tracking.RunSessionState
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -51,12 +52,26 @@ class RunTrackingService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_PAUSE -> {
+                val state = trackingController.liveState.value
+                if (state.sessionState == RunSessionState.IDLE ||
+                    state.sessionState == RunSessionState.FINISHED
+                ) {
+                    stopTrackingLoopsAndSelf()
+                    return START_NOT_STICKY
+                }
                 serviceScope.launch {
                     trackingController.pauseRun()
                     updateNotificationIfActive()
                 }
             }
             ACTION_RESUME -> {
+                val state = trackingController.liveState.value
+                if (state.sessionState == RunSessionState.IDLE ||
+                    state.sessionState == RunSessionState.FINISHED
+                ) {
+                    stopTrackingLoopsAndSelf()
+                    return START_NOT_STICKY
+                }
                 serviceScope.launch {
                     trackingController.resumeRun()
                     updateNotificationIfActive()
@@ -71,7 +86,7 @@ class RunTrackingService : Service() {
                 if (state.sessionState == RunSessionState.IDLE ||
                     state.sessionState == RunSessionState.FINISHED
                 ) {
-                    stopSelf()
+                    stopTrackingLoopsAndSelf()
                     return START_NOT_STICKY
                 }
                 startForegroundWithNotification(state)
@@ -111,7 +126,13 @@ class RunTrackingService : Service() {
                 ).catch {
                     // Fail closed if location provider errors
                 }.collect { fix ->
-                    trackingController.onLocationFix(fix)
+                    try {
+                        trackingController.onLocationFix(fix)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        // Keep location updates alive on transient controller/DB errors
+                    }
                 }
             }
         }
@@ -120,7 +141,13 @@ class RunTrackingService : Service() {
             tickerJob = serviceScope.launch {
                 while (isActive) {
                     delay(TICK_INTERVAL_MS)
-                    trackingController.onTick()
+                    try {
+                        trackingController.onTick()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        // Keep ticker alive on transient controller/DB errors
+                    }
                 }
             }
         }

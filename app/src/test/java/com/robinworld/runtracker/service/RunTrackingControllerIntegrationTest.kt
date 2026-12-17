@@ -21,6 +21,7 @@ import com.robinworld.runtracker.domain.gps.GeoMath
 import com.robinworld.runtracker.domain.gps.PolylineEncoder
 import com.robinworld.runtracker.domain.gps.RawGpsFix
 import com.robinworld.runtracker.domain.tracking.RunSessionState
+import com.robinworld.runtracker.ui.record.RecordViewModel
 import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
@@ -28,7 +29,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -43,6 +47,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -93,6 +98,14 @@ class RunTrackingControllerIntegrationTest {
     private class NoopAudioFocusController : AudioFocusController {
         override fun requestTransientDuckFocus(): Boolean = true
         override fun abandonFocus() = Unit
+    }
+
+    private class EmptyLocationClient : LocationClient {
+        override fun locationUpdates(
+            intervalMs: Long,
+            minUpdateDistanceMeters: Float,
+            includeLastKnownIfFresh: Boolean,
+        ): Flow<RawGpsFix> = emptyFlow()
     }
 
     private lateinit var db: RunTrackerDatabase
@@ -363,14 +376,234 @@ class RunTrackingControllerIntegrationTest {
         }
 
     @Test
+    fun `IN_PROGRESS crash recovery across 1 hour gap does not inflate movingTimeMs on Resume or FinishAndSave and enforces segment break`() =
+        runTest {
+            val shoeId = shoeRepository.insertShoe(
+                ShoeEntity(name = "Recovered Shoe", createdAtMs = 1_000L),
+            )
+            val run1 = runRepository.insertRun(
+                RunEntity(
+                    status = RunStatus.IN_PROGRESS,
+                    startedAtMs = 1_000L,
+                    elapsedTimeMs = 60_000L,
+                    movingTimeMs = 60_000L,
+                    distanceMeters = 240.0,
+                    shoeId = shoeId,
+                ),
+            )
+            runRepository.insertTrackPoints(
+                listOf(
+                    TrackPointEntity(
+                        runId = run1,
+                        sequenceIndex = 0,
+                        segmentIndex = 0,
+                        timestampMs = 1_000L,
+                        latitude = latAtNorth(0.0),
+                        longitude = baseLon,
+                        accuracyMeters = 4f,
+                        cumulativeDistanceMeters = 0.0,
+                    ),
+                    TrackPointEntity(
+                        runId = run1,
+                        sequenceIndex = 1,
+                        segmentIndex = 0,
+                        timestampMs = 61_000L,
+                        latitude = latAtNorth(240.0),
+                        longitude = baseLon,
+                        accuracyMeters = 4f,
+                        cumulativeDistanceMeters = 240.0,
+                    ),
+                ),
+            )
+
+            // Advance clock by +1 hour across crash
+            clock.currentMs = 61_000L + 3_600_000L
+            controller.resumeRecoveredRun(run1)
+            assertEquals(RunSessionState.RECORDING, controller.liveState.value.sessionState)
+            assertEquals(60_000L, controller.liveState.value.snapshot.movingTimeMs)
+
+            // 1s tick must advance movingTimeMs by 1s only (never +1 hour!)
+            clock.currentMs += 1_000L
+            controller.onTick()
+            assertEquals(61_000L, controller.liveState.value.snapshot.movingTimeMs)
+
+            // Next fix 500m north starts segment 1 without IMPOSSIBLE_SPEED or teleport distance
+            clock.currentMs += 1_000L
+            controller.onLocationFix(
+                RawGpsFix(
+                    timestampMs = clock.currentMs,
+                    latitude = latAtNorth(740.0),
+                    longitude = baseLon,
+                    accuracyMeters = 4f,
+                    reportedSpeedMps = 4.0f,
+                ),
+            )
+            assertEquals(1, controller.liveState.value.snapshot.lastPoint?.segmentIndex)
+            assertEquals(240.0, controller.liveState.value.snapshot.distanceMeters, 1.0)
+            controller.discardCurrentRun()
+
+            // Second IN_PROGRESS run recovered via Finish & Save across +1 hour gap
+            val run2 = runRepository.insertRun(
+                RunEntity(
+                    status = RunStatus.IN_PROGRESS,
+                    startedAtMs = 1_000L,
+                    elapsedTimeMs = 60_000L,
+                    movingTimeMs = 60_000L,
+                    distanceMeters = 240.0,
+                    shoeId = shoeId,
+                ),
+            )
+            runRepository.insertTrackPoints(
+                listOf(
+                    TrackPointEntity(runId = run2, sequenceIndex = 0, segmentIndex = 0, timestampMs = 1_000L, latitude = latAtNorth(0.0), longitude = baseLon, accuracyMeters = 4f, cumulativeDistanceMeters = 0.0),
+                    TrackPointEntity(runId = run2, sequenceIndex = 1, segmentIndex = 0, timestampMs = 61_000L, latitude = latAtNorth(240.0), longitude = baseLon, accuracyMeters = 4f, cumulativeDistanceMeters = 240.0),
+                ),
+            )
+            clock.currentMs = 61_000L + 3_600_000L
+            controller.finishRecoveredRun(run2)
+            val summary = controller.liveState.value.postRunSummary!!
+            assertEquals(60_000L, summary.movingTimeMs)
+            assertEquals(60_000L, summary.elapsedTimeMs)
+            assertEquals(RunStatus.PAUSED, runRepository.getRunById(run2)?.status)
+            assertEquals(shoeId, runRepository.getRunById(run2)?.shoeId)
+            controller.discardCurrentRun()
+        }
+
+    @Test
+    fun `rapid Start Finish Discard Start rejects stale GPS fix from discarded run`() = runTest {
+        clock.currentMs = 1_700_000_000_000L
+        controller.startNewRun()
+        clock.currentMs = 1_700_000_001_000L
+        controller.onLocationFix(
+            RawGpsFix(1_700_000_001_000L, latAtNorth(0.0), baseLon, accuracyMeters = 4f),
+        )
+        clock.currentMs = 1_700_000_005_000L
+        controller.finishRun()
+        controller.discardCurrentRun()
+
+        // Start Run 2
+        clock.currentMs = 1_700_000_010_000L
+        controller.startNewRun()
+        val run2Id = controller.liveState.value.activeRunId!!
+
+        // Stale fix from Run 1 arrives during Run 2 -> must be ignored cleanly
+        controller.onLocationFix(
+            RawGpsFix(1_700_000_001_000L, latAtNorth(5_000.0), baseLon, accuracyMeters = 4f),
+        )
+        assertEquals(0, controller.liveState.value.snapshot.trackPointCount)
+        assertEquals(0.0, controller.liveState.value.snapshot.distanceMeters, 0.0)
+
+        // Fresh fix for Run 2 accepted cleanly
+        clock.currentMs = 1_700_000_012_000L
+        controller.onLocationFix(
+            RawGpsFix(1_700_000_012_000L, latAtNorth(100.0), baseLon, accuracyMeters = 4f),
+        )
+        assertEquals(1, controller.liveState.value.snapshot.trackPointCount)
+        assertEquals(0.0, controller.liveState.value.snapshot.distanceMeters, 0.0)
+        assertEquals(run2Id, controller.liveState.value.activeRunId)
+        controller.discardCurrentRun()
+    }
+
+    @Test
+    fun `Room flush failure keeps controller and loops alive and retries idempotently without duplicates`() =
+        runTest {
+            controller.startNewRun()
+            val runId = controller.liveState.value.activeRunId!!
+
+            // Inject SQLite failure on runs UPDATE
+            val sqliteDb = db.openHelper.writableDatabase
+            sqliteDb.execSQL(
+                "CREATE TRIGGER fail_controller_flush BEFORE UPDATE ON runs " +
+                    "BEGIN SELECT RAISE(ABORT, 'sqlite write failed'); END;",
+            )
+
+            // Deliver 5 points -> triggers 5-point batch flush that fails inside transaction
+            for (i in 0..4) {
+                clock.currentMs += 1_000L
+                controller.onLocationFix(
+                    RawGpsFix(
+                        timestampMs = clock.currentMs,
+                        latitude = latAtNorth(i * 4.0),
+                        longitude = baseLon,
+                        accuracyMeters = 4f,
+                        reportedSpeedMps = 4.0f,
+                    ),
+                )
+            }
+
+            // Session must stay active, errorMessage surfaced, 0 partial rows persisted
+            assertEquals(RunSessionState.RECORDING, controller.liveState.value.sessionState)
+            assertNotNull(controller.liveState.value.errorMessage)
+            assertEquals(0, runRepository.countTrackPoints(runId))
+
+            // Recover DB and deliver 6th fix -> retries flush of all 6 points cleanly with zero duplicates
+            sqliteDb.execSQL("DROP TRIGGER fail_controller_flush;")
+            clock.currentMs += 1_000L
+            controller.onLocationFix(
+                RawGpsFix(
+                    timestampMs = clock.currentMs,
+                    latitude = latAtNorth(20.0),
+                    longitude = baseLon,
+                    accuracyMeters = 4f,
+                    reportedSpeedMps = 4.0f,
+                ),
+            )
+
+            assertNull(controller.liveState.value.errorMessage)
+            val savedPoints = runRepository.getTrackPoints(runId)
+            assertEquals(listOf(0, 1, 2, 3, 4, 5), savedPoints.map { it.sequenceIndex })
+            controller.discardCurrentRun()
+        }
+
+    private suspend fun awaitOnMain(timeoutMs: Long = 5_000L, predicate: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!predicate() && System.currentTimeMillis() < deadline) {
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            if (!predicate()) {
+                kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    Thread.sleep(10L)
+                }
+            }
+        }
+        assertTrue("Timed out waiting for main looper / background condition", predicate())
+    }
+
+    @Test
     fun `live DataStore settings updates sync into RunTrackingController and explicit No shoe overrides default`() =
         runTest {
             val shoeId = shoeRepository.insertShoe(
                 ShoeEntity(name = "Default Shoe", isDefault = true, createdAtMs = 1_000L),
             )
 
-            // Explicit No shoe selection must survive startNewRun without falling back to default shoe
-            controller.setSelectedShoe(null)
+            // Recreating RecordViewModel while IDLE must preserve explicit "No shoe" selection
+            val store1 = androidx.lifecycle.ViewModelStore()
+            val factory = object : androidx.lifecycle.ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T {
+                    return RecordViewModel(controller, shoeRepository, userSettingsRepository, EmptyLocationClient()) as T
+                }
+            }
+            val vm1 = androidx.lifecycle.ViewModelProvider(store1, factory)[RecordViewModel::class.java]
+            awaitOnMain { controller.liveState.value.selectedShoeId == shoeId }
+
+            vm1.selectPreRunShoe(null)
+            awaitOnMain {
+                controller.liveState.value.selectedShoeId == null &&
+                    controller.liveState.value.hasExplicitShoeSelection
+            }
+            store1.clear()
+
+            val store2 = androidx.lifecycle.ViewModelStore()
+            val vm2 = androidx.lifecycle.ViewModelProvider(store2, factory)[RecordViewModel::class.java]
+            val collectJob = kotlinx.coroutines.CoroutineScope(Dispatchers.Main.immediate).launch {
+                vm2.uiState.collect {}
+            }
+            awaitOnMain { vm2.uiState.value.activeShoes.isNotEmpty() }
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertNull(controller.liveState.value.selectedShoeId)
+            collectJob.cancel()
+            store2.clear()
+
             controller.startNewRun()
             assertNull(controller.liveState.value.selectedShoeId)
             assertFalse(shoeId == controller.liveState.value.selectedShoeId)
@@ -378,18 +611,10 @@ class RunTrackingControllerIntegrationTest {
             // Live DataStore update propagates to controller settings
             userSettingsRepository.setCueTriggerMode(CueTriggerMode.TIME)
             userSettingsRepository.setCueTimeIntervalSeconds(45)
-            // Poll briefly on deterministic unconfined/IO DataStore write completion
-            var synced = false
-            for (attempt in 1..40) {
-                if (controller.liveState.value.settings.cueTriggerMode == CueTriggerMode.TIME &&
+            awaitOnMain {
+                controller.liveState.value.settings.cueTriggerMode == CueTriggerMode.TIME &&
                     controller.liveState.value.settings.cueTimeIntervalSeconds == 45
-                ) {
-                    synced = true
-                    break
-                }
-                kotlinx.coroutines.delay(25L)
             }
-            assertTrue("Expected DataStore changes to sync live to RunTrackingController", synced)
 
             controller.discardCurrentRun()
         }

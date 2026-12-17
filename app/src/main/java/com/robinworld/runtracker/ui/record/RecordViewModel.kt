@@ -45,7 +45,6 @@ private data class RecordLocalState(
     val draftNotes: String = "",
     val draftShoeId: Long? = null,
     val initializedPostRunId: Long? = null,
-    val hasExplicitShoeSelection: Boolean = false,
 )
 
 @HiltViewModel
@@ -109,9 +108,8 @@ class RecordViewModel @Inject constructor(
         }
         viewModelScope.launch {
             shoeRepository.observeActiveShoes().collect { shoes ->
-                val state = localState.value
                 val live = trackingController.liveState.value
-                if (!state.hasExplicitShoeSelection &&
+                if (!live.hasExplicitShoeSelection &&
                     live.sessionState == RunSessionState.IDLE &&
                     live.selectedShoeId == null
                 ) {
@@ -209,7 +207,6 @@ class RecordViewModel @Inject constructor(
     }
 
     fun selectPreRunShoe(shoeId: Long?) {
-        localState.update { it.copy(hasExplicitShoeSelection = true) }
         viewModelScope.launch {
             trackingController.setSelectedShoe(shoeId)
         }

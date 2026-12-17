@@ -10,6 +10,14 @@ data class LatLon(
     val longitude: Double,
 )
 
+data class RoutePoint(
+    val latitude: Double,
+    val longitude: Double,
+    val segmentIndex: Int = 0,
+) {
+    fun toLatLon(): LatLon = LatLon(latitude, longitude)
+}
+
 object GeoMath {
     const val EARTH_RADIUS_METERS: Double = 6_371_000.0
     const val METERS_PER_KM: Double = 1_000.0
@@ -23,6 +31,10 @@ object GeoMath {
     }
 
     fun isValidCoordinate(point: LatLon): Boolean {
+        return isValidCoordinate(point.latitude, point.longitude)
+    }
+
+    fun isValidCoordinate(point: RoutePoint): Boolean {
         return isValidCoordinate(point.latitude, point.longitude)
     }
 

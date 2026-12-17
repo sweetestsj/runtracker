@@ -16,6 +16,7 @@ import com.robinworld.runtracker.domain.gps.FilteredTrackPoint
 import com.robinworld.runtracker.domain.gps.GeoMath
 import com.robinworld.runtracker.domain.gps.LatLon
 import com.robinworld.runtracker.domain.gps.RawGpsFix
+import com.robinworld.runtracker.domain.gps.RoutePoint
 import com.robinworld.runtracker.domain.tracking.RunFormatters
 import com.robinworld.runtracker.domain.tracking.RunSessionEngine
 import com.robinworld.runtracker.domain.tracking.RunSessionSnapshot
@@ -24,6 +25,7 @@ import com.robinworld.runtracker.domain.tracking.RunSessionSummary
 import com.robinworld.runtracker.domain.tracking.SessionCue
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -69,7 +71,7 @@ data class PostRunSummaryUiState(
     val ngpSecPerKm: Double?,
     val rtss: Double?,
     val encodedPolyline: String,
-    val routePoints: List<LatLon>,
+    val routePoints: List<RoutePoint>,
     val defaultTitle: String,
     val selectedShoeId: Long?,
     val newPrs: List<NewPrUiModel>,
@@ -81,6 +83,7 @@ data class LiveRunUiState(
     val activeRunId: Long? = null,
     val snapshot: RunSessionSnapshot = RunSessionSnapshot(),
     val selectedShoeId: Long? = null,
+    val hasExplicitShoeSelection: Boolean = false,
     val isAudioMuted: Boolean = false,
     val settings: UserSettings = UserSettings(),
     val gpsLockStatus: GpsLockStatus = GpsLockStatus.SEARCHING,
@@ -243,6 +246,7 @@ class RunTrackingController @Inject constructor(
             val settings = _liveState.value.settings
             val wasPaused = run.status == RunStatus.PAUSED
             val convertedPoints = dbPoints.map { it.toFilteredTrackPoint(run.startedAtMs) }
+            val nowMs = clock.nowMs()
 
             engine.restoreFromCrash(
                 runId = run.id,
@@ -252,23 +256,35 @@ class RunTrackingController @Inject constructor(
                 existingPoints = convertedPoints,
                 wasPaused = wasPaused,
                 settings = settings,
+                nowMs = if (wasPaused) null else nowMs,
             )
 
-            val nowMs = clock.nowMs()
             if (wasPaused) {
                 val resumed = engine.resume(nowMs)
                 speakCues(resumed.cues, settings.cueSpeechRate)
             }
-            val updatedEntity = run.copy(status = RunStatus.IN_PROGRESS)
+            val snap = engine.snapshot()
+            val updatedEntity = run.copy(
+                status = RunStatus.IN_PROGRESS,
+                elapsedTimeMs = snap.elapsedTimeMs,
+                movingTimeMs = snap.movingTimeMs,
+                distanceMeters = snap.distanceMeters,
+            )
             activeRunEntity = updatedEntity
+            var flushError: String? = null
             flushMutex.withLock {
                 if (gen == sessionGen) {
-                    runRepository.updateRun(updatedEntity)
+                    try {
+                        runRepository.updateRun(updatedEntity)
+                        lastFlushAtMs = nowMs
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        flushError = t.message ?: "Failed to update resumed run"
+                    }
                 }
             }
-            lastFlushAtMs = nowMs
 
-            val snap = engine.snapshot()
             _liveState.update {
                 it.copy(
                     sessionState = snap.state,
@@ -278,7 +294,7 @@ class RunTrackingController @Inject constructor(
                     recoverableRun = null,
                     postRunSummary = null,
                     isBusy = false,
-                    errorMessage = null,
+                    errorMessage = flushError,
                 )
             }
             runServiceBridge.startTrackingService()
@@ -309,11 +325,26 @@ class RunTrackingController @Inject constructor(
                 existingPoints = convertedPoints,
                 wasPaused = run.status == RunStatus.PAUSED,
                 settings = settings,
+                nowMs = null,
             )
 
-            val finishResult = engine.finish(clock.nowMs())
+            val finishResult = engine.finish(engine.lastClockMs())
             val summary = finishResult.summary ?: return
-            activeRunEntity = run.copy(status = RunStatus.PAUSED)
+            activeRunEntity = run.copy(
+                status = RunStatus.PAUSED,
+                elapsedTimeMs = summary.elapsedTimeMs,
+                movingTimeMs = summary.movingTimeMs,
+                distanceMeters = summary.distanceMeters,
+                elevationGainMeters = summary.elevationGainMeters,
+                elevationLossMeters = summary.elevationLossMeters,
+                avgPaceSecPerKm = summary.avgPaceSecPerKm,
+            )
+            flushLocked(
+                expectedGen = gen,
+                nowMs = clock.nowMs(),
+                overrideStatus = RunStatus.PAUSED,
+                overrideShoeId = run.shoeId,
+            )
             val newPrs = detectNewPrs(summary)
 
             _liveState.update {
@@ -325,7 +356,6 @@ class RunTrackingController @Inject constructor(
                     recoverableRun = null,
                     postRunSummary = buildPostRunSummary(summary, run.shoeId, newPrs),
                     isBusy = false,
-                    errorMessage = null,
                 )
             }
         }
@@ -592,6 +622,7 @@ class RunTrackingController @Inject constructor(
             _liveState.update { state ->
                 state.copy(
                     selectedShoeId = shoeId,
+                    hasExplicitShoeSelection = true,
                     postRunSummary = state.postRunSummary?.copy(selectedShoeId = shoeId),
                 )
             }
@@ -600,7 +631,15 @@ class RunTrackingController @Inject constructor(
                 activeRunEntity = updated
                 flushMutex.withLock {
                     if (gen == sessionGen) {
-                        runRepository.updateRun(updated)
+                        try {
+                            runRepository.updateRun(updated)
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (t: Throwable) {
+                            _liveState.update {
+                                it.copy(errorMessage = t.message ?: "Failed to update shoe selection")
+                            }
+                        }
                     }
                 }
             }
@@ -659,6 +698,7 @@ class RunTrackingController @Inject constructor(
         expectedGen: Long,
         nowMs: Long,
         overrideStatus: RunStatus? = null,
+        overrideShoeId: Long? = _liveState.value.selectedShoeId,
     ) {
         val currentEntity = activeRunEntity ?: return
         if (currentEntity.id <= 0L || expectedGen != sessionGen) return
@@ -679,12 +719,14 @@ class RunTrackingController @Inject constructor(
             elevationGainMeters = snapshot.elevationGainMeters,
             elevationLossMeters = snapshot.elevationLossMeters,
             avgPaceSecPerKm = snapshot.avgPaceSecPerKm,
-            shoeId = _liveState.value.selectedShoeId,
+            shoeId = overrideShoeId,
         )
 
-        flushMutex.withLock {
-            if (expectedGen != sessionGen) return
-            if (pointsToFlush.isNotEmpty()) {
+        var flushFailureMessage: String? = null
+        val flushSucceeded = flushMutex.withLock {
+            if (expectedGen != sessionGen) {
+                false
+            } else {
                 val entities = pointsToFlush.map { pt ->
                     TrackPointEntity(
                         runId = currentEntity.id,
@@ -700,29 +742,51 @@ class RunTrackingController @Inject constructor(
                         isMoving = pt.isMoving,
                     )
                 }
-                runRepository.insertTrackPoints(entities)
+                try {
+                    runRepository.flushActiveRunBatch(
+                        run = updatedRun,
+                        trackPoints = entities,
+                    )
+                    true
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    flushFailureMessage = t.message ?: "Failed to save tracking progress"
+                    false
+                }
             }
-            runRepository.updateRun(updatedRun)
         }
 
-        if (expectedGen == sessionGen) {
+        if (expectedGen != sessionGen) return
+        if (flushSucceeded) {
             activeRunEntity = updatedRun
             if (pointsToFlush.isNotEmpty()) {
                 engine.markPointsFlushed(pointsToFlush.last().sequenceIndex)
             }
             lastFlushAtMs = nowMs
+            if (_liveState.value.errorMessage != null) {
+                _liveState.update { it.copy(errorMessage = null) }
+            }
+        } else if (flushFailureMessage != null) {
+            _liveState.update { it.copy(errorMessage = flushFailureMessage) }
         }
     }
 
     private suspend fun detectNewPrs(summary: RunSessionSummary): List<NewPrUiModel> {
-        val out = ArrayList<NewPrUiModel>()
-        for (pr in summary.personalRecords) {
-            val currentBest = runRepository.getCurrentBestPr(pr.distanceKey)
-            if (currentBest == null || pr.durationMs < currentBest.durationMs) {
-                out.add(NewPrUiModel(distanceKey = pr.distanceKey, durationMs = pr.durationMs))
+        return try {
+            val out = ArrayList<NewPrUiModel>()
+            for (pr in summary.personalRecords) {
+                val currentBest = runRepository.getCurrentBestPr(pr.distanceKey)
+                if (currentBest == null || pr.durationMs < currentBest.durationMs) {
+                    out.add(NewPrUiModel(distanceKey = pr.distanceKey, durationMs = pr.durationMs))
+                }
             }
+            out
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            emptyList()
         }
-        return out
     }
 
     private fun buildPostRunSummary(
@@ -743,7 +807,7 @@ class RunTrackingController @Inject constructor(
             ngpSecPerKm = summary.ngpSecPerKm,
             rtss = summary.rtss,
             encodedPolyline = summary.encodedPolyline,
-            routePoints = summary.trackPoints.map { LatLon(it.latitude, it.longitude) },
+            routePoints = summary.trackPoints.map { RoutePoint(it.latitude, it.longitude, it.segmentIndex) },
             defaultTitle = RunFormatters.generateDefaultRunTitle(summary.startedAtMs),
             selectedShoeId = shoeId,
             newPrs = newPrs,
