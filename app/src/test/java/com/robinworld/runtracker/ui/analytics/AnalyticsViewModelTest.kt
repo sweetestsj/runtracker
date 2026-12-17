@@ -275,6 +275,27 @@ class AnalyticsViewModelTest {
             ),
         )
 
+        // Run starting 2025-04-10 11:00 UTC -> 2025-04-10 01:00 UTC-10 (tomorrow/future -> excluded!)
+        // vs 2025-04-10 23:00 UTC+12 (today -> included in current week!)
+        val tzTodayBoundaryMs = LocalDate.of(2025, 4, 10).atTime(11, 0).toInstant(ZoneOffset.UTC).toEpochMilli()
+        val tzTodayRunId = runRepository.insertRun(
+            RunEntity(
+                status = RunStatus.COMPLETED,
+                title = "TZ Today/Future Boundary",
+                startedAtMs = tzTodayBoundaryMs,
+                movingTimeMs = 450_000L,
+                distanceMeters = 1_500.0,
+                avgPaceSecPerKm = 300.0,
+                rtss = 40.0,
+            ),
+        )
+        runRepository.insertTrackPoints(
+            listOf(
+                TrackPointEntity(runId = tzTodayRunId, sequenceIndex = 0, segmentIndex = 0, timestampMs = tzTodayBoundaryMs, latitude = 37.77, longitude = -122.42, speedMps = 3.333f, cumulativeDistanceMeters = 0.0, isMoving = true),
+                TrackPointEntity(runId = tzTodayRunId, sequenceIndex = 1, segmentIndex = 0, timestampMs = tzTodayBoundaryMs + 450_000L, latitude = 37.78, longitude = -122.41, speedMps = 3.333f, cumulativeDistanceMeters = 1_500.0, isMoving = true),
+            ),
+        )
+
         // Verify in UTC-10 (plus12RunMs at 2025-02-16 13:00 UTC is 2025-02-16 03:00 UTC-10 -> prior week, outside 8w!)
         val storeMinus10 = ViewModelStore()
         val vmMinus10 = ViewModelProvider(
@@ -311,11 +332,16 @@ class AnalyticsViewModelTest {
             // In UTC-10, only minus10RunId (600_000ms in Z5) sits in week 0 (oldest 8-week bucket)
             assertEquals(600_000L, snapMinus10.weeklyPaceZones.first().totalMovingMs)
             assertEquals(100, snapMinus10.weeklyPaceZones.first().slices.first { it.zone == PaceZone.Z5_INTERVAL }.percentage)
+            // In UTC-10, tzTodayRunId is future (2025-04-10 > today 2025-04-09), so current week stays 0ms
+            assertEquals(0L, snapMinus10.weeklyPaceZones.last().totalMovingMs)
 
             // In UTC+12, BOTH minus10RunId (600_000ms Z5) and plus12RunId (300_000ms Z2) sit in week 0 (total 900_000ms)
             assertEquals(900_000L, snapPlus12.weeklyPaceZones.first().totalMovingMs)
             assertEquals(600_000L, snapPlus12.weeklyPaceZones.first().slices.first { it.zone == PaceZone.Z5_INTERVAL }.durationMs)
             assertEquals(300_000L, snapPlus12.weeklyPaceZones.first().slices.first { it.zone == PaceZone.Z2_EASY }.durationMs)
+            // In UTC+12, tzTodayRunId is today (2025-04-10 == today 2025-04-10), so current week includes 450_000ms in Z4
+            assertEquals(450_000L, snapPlus12.weeklyPaceZones.last().totalMovingMs)
+            assertEquals(100, snapPlus12.weeklyPaceZones.last().slices.first { it.zone == PaceZone.Z4_THRESHOLD }.percentage)
         } finally {
             job1.cancel()
             job2.cancel()

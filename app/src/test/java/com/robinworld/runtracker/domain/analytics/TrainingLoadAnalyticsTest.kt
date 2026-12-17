@@ -155,6 +155,7 @@ class TrainingLoadAnalyticsTest {
         )
         assertEquals(365, longHistorySnap.pmcPoints.size)
         assertEquals(today.minusDays(364).toEpochDay(), longHistorySnap.pmcPoints.first().epochDay)
+        assertTrue(longHistorySnap.pmcPoints.first().ctl > 0.0)
         assertTrue(longHistorySnap.pmcSummary.ctl > 0.0)
 
         // isMoving = false trackpoints fall back cleanly to run summary avgPaceSecPerKm; invalid threshold falls back to 300.0
@@ -207,5 +208,27 @@ class TrainingLoadAnalyticsTest {
         assertTrue(fiveK.history.first { it.id == 2L }.isCurrentBest)
         assertFalse(fiveK.history.first { it.id == 1L }.isCurrentBest)
         assertFalse(fiveK.history.first { it.id == 3L }.isCurrentBest)
+    }
+
+    @Test
+    fun `normalizes missing Best badge when only future-dated PR was marked isCurrentBest`() {
+        val today = LocalDate.of(2025, 6, 15)
+        val snap = TrainingLoadAnalytics.compute(
+            runs = emptyList(),
+            personalRecords = listOf(
+                PrWallInput(10L, "10K", 100L, 2_800_000L, epochMs(today.minusDays(20)), isCurrentBest = false),
+                PrWallInput(11L, "10K", 101L, 2_600_000L, epochMs(today.minusDays(7)), isCurrentBest = false),
+                PrWallInput(12L, "10K", 102L, 2_400_000L, epochMs(today.plusDays(1)), isCurrentBest = true),
+            ),
+            thresholdPaceSecPerKm = 300.0,
+            todayEpochDay = today.toEpochDay(),
+        )
+
+        val tenK = snap.prWall.first { it.distance == PersonalRecordDistance.DIST_10K }
+        assertEquals(2, tenK.history.size)
+        assertEquals(11L, tenK.currentBest?.id)
+        assertEquals(1, tenK.history.count { it.isCurrentBest })
+        assertTrue(tenK.history.first { it.id == 11L }.isCurrentBest)
+        assertFalse(tenK.history.first { it.id == 10L }.isCurrentBest)
     }
 }

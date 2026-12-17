@@ -71,6 +71,7 @@ class ShoeStatsCalculatorTest {
             ShoeInput(1L, "Exact 80", initialDistanceMeters = -0.0, maxDistanceMeters = 100_000.0, createdAtMs = 10L),
             ShoeInput(2L, "Exact 100", initialDistanceMeters = 0.0, maxDistanceMeters = 100_000.0, createdAtMs = 20L),
             ShoeInput(3L, "NaN Max", initialDistanceMeters = 10_000.0, maxDistanceMeters = Double.NaN, createdAtMs = 30L),
+            ShoeInput(4L, "Neg Zero No Runs", initialDistanceMeters = -0.0, maxDistanceMeters = 100_000.0, createdAtMs = 40L),
         )
         val runs = listOf(
             ShoeRunInput(1L, 1L, isCompleted = true, distanceMeters = 80_000.0), // exact 80.0% -> APPROACHING_RETIREMENT
@@ -78,6 +79,7 @@ class ShoeStatsCalculatorTest {
             ShoeRunInput(3L, 1L, isCompleted = true, distanceMeters = -500.0), // negative excluded
             ShoeRunInput(4L, 1L, isCompleted = true, distanceMeters = Double.POSITIVE_INFINITY), // Infinity excluded
             ShoeRunInput(5L, 2L, isCompleted = true, distanceMeters = 100_000.0), // exact 100.0% -> RETIRE_RECOMMENDED
+            ShoeRunInput(6L, 4L, isCompleted = true, distanceMeters = Double.NEGATIVE_INFINITY), // -Infinity excluded
         )
 
         val portfolio = ShoeStatsCalculator.computePortfolio(shoes, runs)
@@ -94,5 +96,9 @@ class ShoeStatsCalculatorTest {
         assertEquals(0f, nanMax.wearProgressFraction, 0.0001f)
         assertEquals(0, nanMax.wearPercent)
         assertEquals(ShoeWearWarning.NONE, nanMax.warningLevel)
+
+        val negZeroNoRuns = portfolio.activeShoes.first { it.shoe.id == 4L }
+        assertEquals(0L, java.lang.Double.doubleToRawLongBits(negZeroNoRuns.totalDistanceMeters))
+        assertEquals(0, negZeroNoRuns.loggedRunCount)
     }
 }

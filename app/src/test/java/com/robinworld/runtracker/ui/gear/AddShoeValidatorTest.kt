@@ -32,17 +32,28 @@ class AddShoeValidatorTest {
 
     @Test
     fun `normalizes negative zero initial distance to positive zero and converts KM and MILE accurately`() {
-        val negZeroKm = AddShoeValidator.validate("  Pegasus 41 ", "  Nike ", "-0.0", "650", DistanceUnit.KM)
-        assertTrue(negZeroKm.isValid)
-        assertEquals("Pegasus 41", negZeroKm.cleanName)
-        assertEquals("Nike", negZeroKm.cleanBrand)
-        assertEquals(0L, java.lang.Double.doubleToRawLongBits(negZeroKm.initialMeters))
-        assertEquals(650_000.0, negZeroKm.maxMeters, 0.01)
+        listOf("-0.0", "-0", "0", "", "   ").forEach { zeroInit ->
+            val res = AddShoeValidator.validate("  Pegasus 41 ", "  Nike ", zeroInit, "650", DistanceUnit.KM)
+            assertTrue("Expected valid initial='$zeroInit'", res.isValid)
+            assertEquals("Pegasus 41", res.cleanName)
+            assertEquals("Nike", res.cleanBrand)
+            assertEquals(
+                "Expected +0.0 bits for initial='$zeroInit'",
+                0L,
+                java.lang.Double.doubleToRawLongBits(res.initialMeters),
+            )
+            assertEquals(650_000.0, res.maxMeters, 0.01)
+        }
 
-        val zeroDefault = AddShoeValidator.validate("Trainer", "", "", "400", DistanceUnit.MILE)
-        assertTrue(zeroDefault.isValid)
-        assertEquals(0L, java.lang.Double.doubleToRawLongBits(zeroDefault.initialMeters))
-        assertEquals(400.0 * 1_609.344, zeroDefault.maxMeters, 0.01)
+        val validKm = AddShoeValidator.validate("Pegasus 41", "Nike", "12.5", "650", DistanceUnit.KM)
+        assertTrue(validKm.isValid)
+        assertEquals(12_500.0, validKm.initialMeters, 0.01)
+        assertEquals(650_000.0, validKm.maxMeters, 0.01)
+
+        val zeroDefaultMile = AddShoeValidator.validate("Trainer", "", "", "400", DistanceUnit.MILE)
+        assertTrue(zeroDefaultMile.isValid)
+        assertEquals(0L, java.lang.Double.doubleToRawLongBits(zeroDefaultMile.initialMeters))
+        assertEquals(400.0 * 1_609.344, zeroDefaultMile.maxMeters, 0.01)
 
         val validMile = AddShoeValidator.validate("Speed 4", "Saucony", "12.5", "400", DistanceUnit.MILE)
         assertTrue(validMile.isValid)
