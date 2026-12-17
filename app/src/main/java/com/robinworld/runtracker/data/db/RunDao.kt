@@ -61,4 +61,16 @@ interface RunDao {
             "WHERE status = 'COMPLETED' AND shoeId = :shoeId",
     )
     fun observeShoeRunDistanceMeters(shoeId: Long): Flow<Double>
+
+    @Query("SELECT * FROM runs ORDER BY id ASC")
+    suspend fun getAll(): List<RunEntity>
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAll(runs: List<RunEntity>): List<Long>
+
+    @Query("DELETE FROM runs")
+    suspend fun deleteAll()
+
+    @Query("SELECT COUNT(*) FROM runs")
+    fun observeCount(): Flow<Int>
 }

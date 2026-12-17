@@ -9,12 +9,14 @@ import com.robinworld.runtracker.data.db.RunType
 import com.robinworld.runtracker.data.db.ShoeEntity
 import com.robinworld.runtracker.data.db.SplitEntity
 import com.robinworld.runtracker.data.db.TrackPointEntity
+import com.robinworld.runtracker.data.export.BackupRepository
 import com.robinworld.runtracker.data.prefs.DistanceUnit
 import com.robinworld.runtracker.data.prefs.UserSettings
 import com.robinworld.runtracker.data.prefs.UserSettingsLoadState
 import com.robinworld.runtracker.data.prefs.UserSettingsRepository
 import com.robinworld.runtracker.data.repository.RunRepository
 import com.robinworld.runtracker.data.repository.ShoeRepository
+import com.robinworld.runtracker.domain.export.GpxSerializer
 import com.robinworld.runtracker.domain.gps.LatLon
 import com.robinworld.runtracker.domain.gps.PolylineEncoder
 import com.robinworld.runtracker.domain.gps.RoutePoint
@@ -30,6 +32,8 @@ import com.robinworld.runtracker.domain.metrics.TrackPointSample
 import com.robinworld.runtracker.domain.metrics.UnitFormatter
 import com.robinworld.runtracker.domain.tracking.RunFormatters
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.io.OutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
@@ -87,6 +91,8 @@ data class RunDetailUiState(
     val loadState: RunDetailLoadState = RunDetailLoadState.Loading,
     val isSavingMetadata: Boolean = false,
     val isDeleting: Boolean = false,
+    val isExportingGpx: Boolean = false,
+    val statusMessage: String? = null,
     val errorMessage: String? = null,
 )
 
@@ -103,6 +109,8 @@ private data class DetailDbBundle(
 private data class MutationUiFlags(
     val isSaving: Boolean,
     val deletingGen: Long?,
+    val isExportingGpx: Boolean,
+    val statusMessage: String?,
     val errorMessage: String?,
 )
 
@@ -112,9 +120,11 @@ class RunDetailViewModel @Inject constructor(
     private val runRepository: RunRepository,
     private val shoeRepository: ShoeRepository,
     private val userSettingsRepository: UserSettingsRepository,
+    private val backupRepository: BackupRepository,
 ) : ViewModel() {
 
     private val mutationMutex = Mutex()
+    private val exportInFlight = AtomicBoolean(false)
     private val loadGen = AtomicLong(0L)
     private var loadJob: Job? = null
 
@@ -126,6 +136,8 @@ class RunDetailViewModel @Inject constructor(
     private val deletingGenState = MutableStateFlow<Long?>(null)
     private val isDeletedState = MutableStateFlow(false)
     private val isSavingState = MutableStateFlow(false)
+    private val isExportingGpxState = MutableStateFlow(false)
+    private val statusMessageState = MutableStateFlow<String?>(null)
     private val errorMessageState = MutableStateFlow<String?>(null)
 
     private val _uiState = MutableStateFlow(RunDetailUiState())
@@ -149,6 +161,8 @@ class RunDetailViewModel @Inject constructor(
         deletingGenState.value = null
         isDeletedState.value = false
         isSavingState.value = false
+        isExportingGpxState.value = false
+        statusMessageState.value = null
         errorMessageState.value = null
 
         if (runId <= 0L) {
@@ -193,11 +207,15 @@ class RunDetailViewModel @Inject constructor(
         val mutationFlow = combine(
             isSavingState,
             deletingGenState,
+            isExportingGpxState,
+            statusMessageState,
             errorMessageState,
-        ) { isSaving, deletingGen, errorMessage ->
+        ) { isSaving, deletingGen, isExportingGpx, statusMessage, errorMessage ->
             MutationUiFlags(
                 isSaving = isSaving,
                 deletingGen = deletingGen,
+                isExportingGpx = isExportingGpx,
+                statusMessage = statusMessage,
                 errorMessage = errorMessage,
             )
         }
@@ -217,6 +235,8 @@ class RunDetailViewModel @Inject constructor(
                         loadState = RunDetailLoadState.Deleted,
                         isSavingMetadata = false,
                         isDeleting = false,
+                        isExportingGpx = false,
+                        statusMessage = null,
                         errorMessage = null,
                     )
                     return@collect
@@ -229,6 +249,8 @@ class RunDetailViewModel @Inject constructor(
                         current.copy(
                             isSavingMetadata = mutationFlags.isSaving,
                             isDeleting = true,
+                            isExportingGpx = mutationFlags.isExportingGpx,
+                            statusMessage = mutationFlags.statusMessage,
                             errorMessage = mutationFlags.errorMessage,
                         )
                     }
@@ -244,6 +266,8 @@ class RunDetailViewModel @Inject constructor(
                     loadState = nextLoadState,
                     isSavingMetadata = mutationFlags.isSaving,
                     isDeleting = isDeletingThisGen,
+                    isExportingGpx = mutationFlags.isExportingGpx,
+                    statusMessage = mutationFlags.statusMessage,
                     errorMessage = mutationFlags.errorMessage,
                 )
             }
@@ -261,8 +285,75 @@ class RunDetailViewModel @Inject constructor(
             ?.coerceIn(0f, 1f)
     }
 
+    fun clearStatus() {
+        statusMessageState.value = null
+    }
+
     fun clearError() {
         errorMessageState.value = null
+    }
+
+    fun suggestedGpxFilename(): String? {
+        val ready = _uiState.value.loadState as? RunDetailLoadState.Ready ?: return null
+        return GpxSerializer.suggestedFilename(
+            title = ready.content.displayTitle,
+            startedAtMs = ready.content.run.startedAtMs,
+        )
+    }
+
+    fun exportGpx(openOutputStream: () -> OutputStream?) {
+        val targetRunId = currentRunId ?: return
+        val targetGen = loadGen.get()
+        if (isDeletedState.value) return
+        if (!exportInFlight.compareAndSet(false, true)) return
+
+        viewModelScope.launch {
+            try {
+                mutationMutex.withLock {
+                    if (loadGen.get() != targetGen || currentRunId != targetRunId || isDeletedState.value) {
+                        return@withLock
+                    }
+                    isExportingGpxState.value = true
+                    errorMessageState.value = null
+                    statusMessageState.value = null
+                    try {
+                        val stream = openOutputStream()
+                        if (stream == null) {
+                            if (loadGen.get() == targetGen && currentRunId == targetRunId) {
+                                errorMessageState.value = "Unable to open GPX destination file"
+                            }
+                            return@withLock
+                        }
+                        val result = stream.use { out ->
+                            backupRepository.exportRunGpx(targetRunId, out)
+                        }
+                        if (loadGen.get() != targetGen || currentRunId != targetRunId) {
+                            return@withLock
+                        }
+                        result
+                            .onSuccess { exported ->
+                                statusMessageState.value =
+                                    "GPX exported: ${exported.filename} (${exported.pointCount} points)"
+                            }
+                            .onFailure { err ->
+                                errorMessageState.value = err.message ?: "Failed to export GPX"
+                            }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        if (loadGen.get() == targetGen && currentRunId == targetRunId) {
+                            errorMessageState.value = t.message ?: "Failed to export GPX"
+                        }
+                    } finally {
+                        if (loadGen.get() == targetGen) {
+                            isExportingGpxState.value = false
+                        }
+                    }
+                }
+            } finally {
+                exportInFlight.set(false)
+            }
+        }
     }
 
     fun updateMetadata(

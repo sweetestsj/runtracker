@@ -63,4 +63,16 @@ interface ShoeDao {
         """,
     )
     fun observeAllWithDistance(): Flow<List<ShoeWithDistance>>
+
+    @Query("SELECT * FROM shoes ORDER BY id ASC")
+    suspend fun getAll(): List<ShoeEntity>
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAll(shoes: List<ShoeEntity>): List<Long>
+
+    @Query("DELETE FROM shoes")
+    suspend fun deleteAll()
+
+    @Query("SELECT COUNT(*) FROM shoes")
+    fun observeCount(): Flow<Int>
 }

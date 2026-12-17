@@ -23,4 +23,10 @@ interface SplitDao {
 
     @Query("DELETE FROM splits WHERE runId = :runId")
     suspend fun deleteByRunId(runId: Long)
+
+    @Query("SELECT * FROM splits ORDER BY runId ASC, unitType ASC, splitNumber ASC")
+    suspend fun getAll(): List<SplitEntity>
+
+    @Query("DELETE FROM splits")
+    suspend fun deleteAll()
 }

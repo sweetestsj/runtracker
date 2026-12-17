@@ -22,6 +22,11 @@ import com.robinworld.runtracker.data.repository.ShoeRepository
 import com.robinworld.runtracker.domain.gear.ShoeWearWarning
 import com.robinworld.runtracker.service.Clock
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -50,6 +55,36 @@ class ShoesViewModelTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
 
+    private class GatedExecutor(
+        private val delegate: ExecutorService,
+    ) : Executor {
+        @Volatile
+        private var pendingGate: Pair<CountDownLatch, CountDownLatch>? = null
+
+        fun armNextGate(): Pair<CountDownLatch, CountDownLatch> {
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            pendingGate = entered to release
+            return entered to release
+        }
+
+        override fun execute(command: Runnable) {
+            val gate = pendingGate
+            if (gate != null) {
+                pendingGate = null
+                delegate.execute {
+                    gate.first.countDown()
+                    gate.second.await(5, TimeUnit.SECONDS)
+                    command.run()
+                }
+            } else {
+                delegate.execute(command)
+            }
+        }
+    }
+
+    private lateinit var txExecutorDelegate: ExecutorService
+    private lateinit var txExecutor: GatedExecutor
     private lateinit var db: RunTrackerDatabase
     private lateinit var runRepository: RunRepository
     private lateinit var shoeRepository: ShoeRepository
@@ -65,8 +100,11 @@ class ShoesViewModelTest {
     @Before
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        txExecutorDelegate = Executors.newSingleThreadExecutor()
+        txExecutor = GatedExecutor(txExecutorDelegate)
         db = Room.inMemoryDatabaseBuilder(context, RunTrackerDatabase::class.java)
             .allowMainThreadQueries()
+            .setTransactionExecutor(txExecutor)
             .build()
         runRepository = RunRepository(
             database = db,
@@ -96,6 +134,7 @@ class ShoesViewModelTest {
     fun tearDown() {
         dataStoreScope.cancel()
         db.close()
+        txExecutorDelegate.shutdownNow()
     }
 
     private fun awaitOnMain(timeoutMs: Long = 5_000L, predicate: () -> Boolean) {
@@ -130,16 +169,22 @@ class ShoesViewModelTest {
             awaitOnMain { vm.uiState.value.settingsState is UserSettingsLoadState.Ready }
             assertTrue(vm.uiState.value.activeShoes.isEmpty())
 
-            // Double-tap addShoe concurrently must only insert ONE shoe!
+            // Double-tap addShoe concurrently while first insert transaction is in flight must only insert ONE shoe!
             var successCalls = 0
-            vm.addShoe("Pegasus 41", "Nike", "550", "650", setAsDefault = true) { successCalls++ }
-            vm.addShoe("Pegasus 41", "Nike", "550", "650", setAsDefault = true) { successCalls++ }
+            val (enteredTx, releaseTx) = txExecutor.armNextGate()
+            try {
+                vm.addShoe("Pegasus 41", "Nike", "550", "650", setAsDefault = true) { successCalls++ }
+                assertTrue(enteredTx.await(3, TimeUnit.SECONDS))
+                vm.addShoe("Pegasus 41", "Nike", "550", "650", setAsDefault = true) { successCalls++ }
+            } finally {
+                releaseTx.countDown()
+            }
             awaitOnMain {
                 !vm.uiState.value.isMutating &&
-                    vm.uiState.value.activeShoes.isNotEmpty() &&
-                    successCalls >= 1
+                    vm.uiState.value.activeShoes.size == 1 &&
+                    successCalls == 1
             }
-            assertEquals("activeShoes=${vm.uiState.value.activeShoes.size}, successCalls=$successCalls", 1, vm.uiState.value.activeShoes.size)
+            assertEquals(1, vm.uiState.value.activeShoes.size)
             assertEquals(1, successCalls)
 
             val pegId = vm.uiState.value.activeShoes.single().shoe.id

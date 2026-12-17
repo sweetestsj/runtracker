@@ -1,0 +1,35 @@
+services:
+  test:
+    build: .
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+      - gradle-cache:/root/.gradle
+    command: ["./gradlew", "test", "--no-daemon"]
+
+  build-debug:
+    build: .
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+      - gradle-cache:/root/.gradle
+    command: ["./gradlew", "assembleDebug", "--no-daemon"]
+
+  build-release:
+    build: .
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+      - gradle-cache:/root/.gradle
+    command: ["./gradlew", "assembleRelease", "--no-daemon"]
+
+  check:
+    build: .
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+      - gradle-cache:/root/.gradle
+    command: ["./gradlew", "test", "assembleDebug", "assembleRelease", "--no-daemon"]
+
+volumes:
+  gradle-cache:

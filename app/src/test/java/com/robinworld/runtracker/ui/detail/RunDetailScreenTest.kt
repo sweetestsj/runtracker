@@ -189,7 +189,8 @@ class RunDetailScreenTest {
     }
 
     @Test
-    fun `export GPX button without hook shows Milestone 6 snackbar gracefully`() {
+    fun `export GPX button without hook shows unavailable snackbar and statusMessage renders cleanly`() {
+        var dismissedStatus = false
         val content = RunDetailContent(
             run = RunEntity(id = 1L, status = RunStatus.COMPLETED, startedAtMs = 1_000L, title = "Run"),
             displayTitle = "Run",
@@ -213,14 +214,25 @@ class RunDetailScreenTest {
         composeRule.setContent {
             RunTrackerTheme(dynamicColor = false) {
                 RunDetailScreen(
-                    uiState = RunDetailUiState(loadState = RunDetailLoadState.Ready(content)),
-                    callbacks = RunDetailCallbacks(onExportGpx = null),
+                    uiState = RunDetailUiState(
+                        loadState = RunDetailLoadState.Ready(content),
+                        statusMessage = "GPX exported: run.gpx",
+                    ),
+                    callbacks = RunDetailCallbacks(
+                        onExportGpx = null,
+                        onDismissStatus = { dismissedStatus = true },
+                    ),
                     onNavigateBack = {},
                 )
             }
         }
 
+        composeRule.onNodeWithText("GPX exported: run.gpx").assertIsDisplayed()
+        composeRule.mainClock.advanceTimeBy(5_000L)
+        composeRule.waitForIdle()
+        assertTrue(dismissedStatus)
+
         composeRule.onNodeWithTag("detail_export_gpx_btn").performClick()
-        composeRule.onNodeWithText("GPX export coming in Milestone 6").assertIsDisplayed()
+        composeRule.onNodeWithText("GPX export unavailable").assertIsDisplayed()
     }
 }

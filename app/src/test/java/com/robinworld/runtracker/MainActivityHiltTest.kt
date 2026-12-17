@@ -260,5 +260,12 @@ class MainActivityHiltTest {
         composeRule.onNodeWithTag("screen_audio_cue_settings").assertIsDisplayed()
         composeRule.onNodeWithTag("audio_cue_back_btn").performClick()
         composeRule.onNodeWithTag(TopLevelDestination.MORE.screenTestTag).assertIsDisplayed()
+
+        // More tab -> Data & Backup -> Back
+        composeRule.onNodeWithTag("more_data_backup_item").performScrollTo().performClick()
+        composeRule.onNodeWithTag("screen_data_backup").assertIsDisplayed()
+        composeRule.onNodeWithTag("data_backup_summary_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("data_backup_back_btn").performClick()
+        composeRule.onNodeWithTag(TopLevelDestination.MORE.screenTestTag).assertIsDisplayed()
     }
 }
