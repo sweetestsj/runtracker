@@ -11,6 +11,7 @@ Offline-first Android running tracker built with Kotlin, Jetpack Compose (Materi
 - **Shoes & Gear Rotation:** Default shoe assignment, mileage aggregation across completed runs, `80%`/`100%` retirement warnings, and per-shoe run history.
 - **GPX 1.1 Export & Full ZIP Backup/Restore:** Single-run GPX 1.1 export (`<trkseg>` per segment) from Activity Detail and full database + settings ZIP backup/restore (`More` → `Data & Backup`) via Android Storage Access Framework (SAF).
 - **Outdoor High-Contrast Light & Dark Themes:** Material 3 light and dark palettes tuned for sunlight and low-light legibility.
+- **Companion Web Portal & APK Hub (`web/`):** Zero-dependency Node 22 server providing one-tap Android APK downloads (`app-debug.apk`, `app-release-unsigned.apk`) and a 100% client-side GPX 1.1 & `backup.json` route/metrics viewer, supporting dual `/runtracker/` (Tailscale Funnel) and `/` paths.
 
 ## Architecture
 
@@ -20,26 +21,40 @@ RunTracker follows a **pure core, thin shell** architecture:
 - `data/` — Room database (`RunEntity`, `TrackPointEntity`, `SplitEntity`, `ShoeEntity`, `PersonalRecordEntity`), DataStore `UserSettingsRepository`, and `BackupRepository` / `RunRepository` / `ShoeRepository` / `AnalyticsRepository`.
 - `service/` — Foreground `RunTrackingService`, `RunTrackingController`, and `VoiceCueSpeaker`.
 - `ui/` — Jetpack Compose screens, `@HiltViewModel` state holders, and Material 3 navigation shell.
+- `web/` — Zero-dependency Node 22 companion portal (`web/lib/router.mjs`, `web/lib/gpxSummary.mjs`, `web/server.mjs`, `web/public/`).
 
 See [`docs/architecture.md`](docs/architecture.md) and [`docs/TESTING.md`](docs/TESTING.md) for full details.
 
 ## Local Build & Tests
 
-Requires JDK 21 and Android SDK 35 (`platforms;android-35`, `build-tools;35.0.0`).
+Requires JDK 21, Android SDK 35 (`platforms;android-35`, `build-tools;35.0.0`), and Node 22 for web tests.
 
 ```bash
 ./gradlew test
 ./gradlew assembleDebug
 ./gradlew assembleRelease
+node --test web/test/*.test.mjs
 ```
 
-## Docker Compose Runner
+## Docker Compose Runner & Companion Web Portal (Mac mini + Tailscale Funnel)
 
-Run unit tests and debug/release builds inside a reproducible JDK 21 + Android SDK 35 container with a persistent `gradle-cache` volume:
+Run unit tests and build Android APKs inside a reproducible JDK 21 + Android SDK 35 container (with persistent `gradle-cache` volume), then serve the Companion Web Portal & APK Hub behind Tailscale Funnel at `/runtracker`:
+
+```bash
+cd ~/projects
+git clone https://github.com/sweetestsj/runtracker.git
+cd runtracker
+docker compose run --rm build-debug
+docker compose up -d --build
+tailscale funnel --bg --set-path=/runtracker http://127.0.0.1:8765
+tailscale funnel status
+```
+
+Additional Docker Compose commands:
 
 ```bash
 docker compose run --rm test
-docker compose run --rm build-debug
 docker compose run --rm build-release
 docker compose run --rm check
 ```
+

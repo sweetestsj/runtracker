@@ -1,0 +1,159 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createServer } from '../server.mjs';
+
+async function startTestServer(apkDir, basePath = '/runtracker') {
+    const server = createServer({ apkDir, basePath });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    return {
+        server,
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+    };
+}
+
+test('Companion HTTP server handles redirects, dual-prefix routes, APK streaming, 404 traversal guards, and security headers', async (t) => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'runtracker-web-test-'));
+    const debugDir = path.join(tmpDir, 'debug');
+    const releaseDir = path.join(tmpDir, 'release');
+    await fs.mkdir(debugDir, { recursive: true });
+    await fs.mkdir(releaseDir, { recursive: true });
+
+    const debugBytes = Buffer.from('PK\x03\x04fake-debug-apk-bytes');
+    const releaseBytes = Buffer.from('PK\x03\x04fake-release-apk-bytes');
+    await fs.writeFile(path.join(debugDir, 'app-debug.apk'), debugBytes);
+    await fs.writeFile(path.join(releaseDir, 'app-release-unsigned.apk'), releaseBytes);
+
+    const { server, baseUrl } = await startTestServer(tmpDir, '/runtracker');
+    t.after(async () => {
+        await new Promise((resolve) => server.close(resolve));
+        await fs.rm(tmpDir, { recursive: true, force: true });
+    });
+
+    // 1. Bare /runtracker redirects 308 -> /runtracker/
+    const redirResp = await fetch(`${baseUrl}/runtracker`, { redirect: 'manual' });
+    assert.equal(redirResp.status, 308);
+    assert.equal(redirResp.headers.get('location'), '/runtracker/');
+
+    // 2. Both prefixed (/runtracker/) and unprefixed (/) serve index.html with CSP & nosniff headers
+    for (const p of ['/runtracker/', '/']) {
+        const resp = await fetch(`${baseUrl}${p}`);
+        assert.equal(resp.status, 200);
+        assert.equal(resp.headers.get('x-content-type-options'), 'nosniff');
+        assert.equal(resp.headers.get('referrer-policy'), 'no-referrer');
+        assert.ok((resp.headers.get('content-security-policy') || '').includes("default-src 'self'"));
+        const html = await resp.text();
+        assert.ok(html.includes('./styles.css'));
+        assert.ok(html.includes('./app.js'));
+    }
+
+    // 3. Static JS/CSS/ESM modules resolve cleanly
+    for (const assetPath of ['/runtracker/app.js', '/runtracker/styles.css', '/runtracker/lib/gpxSummary.mjs']) {
+        const resp = await fetch(`${baseUrl}${assetPath}`);
+        assert.equal(resp.status, 200, `Expected 200 for ${assetPath}`);
+    }
+
+    // 4. Healthz works on both prefixed and unprefixed paths
+    for (const healthPath of ['/runtracker/healthz', '/healthz']) {
+        const resp = await fetch(`${baseUrl}${healthPath}`);
+        assert.equal(resp.status, 200);
+        const body = await resp.json();
+        assert.equal(body.status, 'ok');
+        assert.equal(body.basePath, '/runtracker');
+    }
+
+    // 5. /api/apks works on both prefixed and unprefixed paths
+    for (const apiPath of ['/runtracker/api/apks', '/api/apks']) {
+        const resp = await fetch(`${baseUrl}${apiPath}`);
+        assert.equal(resp.status, 200);
+        const body = await resp.json();
+        assert.equal(body.apks.length, 2);
+        assert.equal(body.apks[0].id, 'app-debug.apk');
+        assert.equal(body.apks[0].variant, 'debug');
+        assert.equal(body.apks[0].downloadPath, './apk/app-debug.apk');
+        assert.equal(body.apks[1].id, 'app-release-unsigned.apk');
+        assert.equal(body.apks[1].variant, 'release');
+    }
+
+    // 6. APK downloads stream exact bytes with Android package MIME type & attachment disposition
+    for (const [urlPath, expectedBytes, expectedFilename] of [
+        ['/runtracker/apk/debug', debugBytes, 'app-debug.apk'],
+        ['/runtracker/apk/app-debug.apk', debugBytes, 'app-debug.apk'],
+        ['/apk/release', releaseBytes, 'app-release-unsigned.apk'],
+        ['/apk/app-release-unsigned.apk', releaseBytes, 'app-release-unsigned.apk'],
+    ]) {
+        const resp = await fetch(`${baseUrl}${urlPath}`);
+        assert.equal(resp.status, 200);
+        assert.equal(resp.headers.get('content-type'), 'application/vnd.android.package-archive');
+        assert.equal(resp.headers.get('content-disposition'), `attachment; filename="${expectedFilename}"`);
+        assert.equal(resp.headers.get('content-length'), String(expectedBytes.length));
+        const buf = Buffer.from(await resp.arrayBuffer());
+        assert.deepEqual(buf, expectedBytes);
+    }
+
+    // 7. Missing APK and path traversal attempts fail closed with 404
+    for (const badPath of [
+        '/runtracker/apk/nonexistent.apk',
+        '/runtracker/apk/%2e%2e/server.mjs',
+        '/runtracker/server.mjs',
+        '/test/server.integration.test.mjs',
+    ]) {
+        const resp = await fetch(`${baseUrl}${badPath}`);
+        assert.equal(resp.status, 404, `Expected 404 for ${badPath}`);
+    }
+
+    // 7b. Symlink inside apkDir pointing outside apkDir must be rejected cleanly
+    const outsideSecret = path.join(os.tmpdir(), `outside-secret-${Date.now()}.apk`);
+    await fs.writeFile(outsideSecret, Buffer.from('secret-outside-apkdir'));
+    const symlinkApk = path.join(tmpDir, 'escaped.apk');
+    await fs.symlink(outsideSecret, symlinkApk);
+    t.after(async () => {
+        await fs.rm(outsideSecret, { force: true });
+    });
+
+    const symlinkApiResp = await fetch(`${baseUrl}/runtracker/api/apks`);
+    assert.equal(symlinkApiResp.status, 200);
+    const symlinkApiPayload = await symlinkApiResp.json();
+    assert.equal(symlinkApiPayload.apks.some((a) => a.id === 'escaped.apk'), false);
+
+    const symlinkDownloadResp = await fetch(`${baseUrl}/runtracker/apk/escaped.apk`);
+    assert.equal(symlinkDownloadResp.status, 404);
+
+    // 8. Unsupported HTTP methods return 405, HEAD returns headers without body
+    for (const method of ['POST', 'DELETE', 'PUT']) {
+        const methodResp = await fetch(`${baseUrl}/runtracker/api/apks`, { method });
+        assert.equal(methodResp.status, 405, `Expected 405 for ${method}`);
+    }
+
+    const headRootResp = await fetch(`${baseUrl}/`, { method: 'HEAD' });
+    assert.equal(headRootResp.status, 200);
+    assert.equal((await headRootResp.arrayBuffer()).byteLength, 0);
+
+    const headApkResp = await fetch(`${baseUrl}/runtracker/apk/app-debug.apk`, { method: 'HEAD' });
+    assert.equal(headApkResp.status, 200);
+    assert.equal(headApkResp.headers.get('content-length'), String(debugBytes.length));
+    assert.equal((await headApkResp.arrayBuffer()).byteLength, 0);
+
+    const headHealthResp = await fetch(`${baseUrl}/runtracker/healthz`, { method: 'HEAD' });
+    assert.equal(headHealthResp.status, 200);
+    assert.equal((await headHealthResp.arrayBuffer()).byteLength, 0);
+});
+
+test('Companion HTTP server handles missing APK directory gracefully', async (t) => {
+    const missingDir = path.join(os.tmpdir(), `missing-apk-dir-${Date.now()}`);
+    const { server, baseUrl } = await startTestServer(missingDir, '/runtracker');
+    t.after(async () => {
+        await new Promise((resolve) => server.close(resolve));
+    });
+
+    const apiResp = await fetch(`${baseUrl}/runtracker/api/apks`);
+    assert.equal(apiResp.status, 200);
+    const payload = await apiResp.json();
+    assert.deepEqual(payload.apks, []);
+
+    const dlResp = await fetch(`${baseUrl}/runtracker/apk/app-debug.apk`);
+    assert.equal(dlResp.status, 404);
+});

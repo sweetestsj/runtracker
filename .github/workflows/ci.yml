@@ -39,6 +39,14 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run companion web portal tests
+        run: node --test web/test/*.test.mjs
+
       - name: Run unit tests and build debug and release APKs
         run: ./gradlew test assembleDebug assembleRelease --stacktrace
 

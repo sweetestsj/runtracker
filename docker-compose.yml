@@ -1,5 +1,20 @@
 services:
+  web:
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    ports:
+      - "127.0.0.1:${RUNTRACKER_PORT:-8765}:8765"
+    environment:
+      BASE_PATH: /runtracker
+      PORT: 8765
+      APK_DIR: /apks
+    volumes:
+      - ./app/build/outputs/apk:/apks:ro
+    restart: unless-stopped
+
   test:
+    profiles: ["tools"]
     build: .
     working_dir: /workspace
     volumes:
@@ -8,6 +23,7 @@ services:
     command: ["./gradlew", "test", "--no-daemon"]
 
   build-debug:
+    profiles: ["tools"]
     build: .
     working_dir: /workspace
     volumes:
@@ -16,6 +32,7 @@ services:
     command: ["./gradlew", "assembleDebug", "--no-daemon"]
 
   build-release:
+    profiles: ["tools"]
     build: .
     working_dir: /workspace
     volumes:
@@ -24,6 +41,7 @@ services:
     command: ["./gradlew", "assembleRelease", "--no-daemon"]
 
   check:
+    profiles: ["tools"]
     build: .
     working_dir: /workspace
     volumes:

@@ -1,0 +1,7 @@
+{
+  "name": "runtracker-web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-dependency companion web portal and APK hub for RunTracker"
+}
