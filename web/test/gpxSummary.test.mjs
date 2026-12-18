@@ -147,3 +147,69 @@ test('elevation gain, polyline normalization, and unit formatters handle edge ca
     assert.equal(formatPace(300, 'KM'), '5:00 /km');
     assert.equal(formatElevation(100, 'MILE'), '328 ft');
 });
+
+test('parseGpx handles ReDoS unclosed tag inputs cleanly in linear time, rejects empty lat/lon, empty trkseg, non-finite ele, and preserves XSS payloads as plain text', () => {
+    // 1. Repeated unclosed tags (no catastrophic backtracking)
+    const unclosedTrkpt = `<gpx version="1.1"><trk><trkseg>${'<trkpt '.repeat(30_000)}</trkseg></trk></gpx>`;
+    assert.equal(parseGpx(unclosedTrkpt).ok, false);
+
+    const unclosedCloseTag = `<gpx version="1.1"><trk><trkseg>${'<trkpt lat="1" lon="2">'.repeat(15_000)}</trkseg></trk></gpx>`;
+    assert.equal(parseGpx(unclosedCloseTag).ok, false);
+
+    const unclosedEle = `<gpx version="1.1"><trk><trkseg><trkpt lat="37.77" lon="-122.42">${'<ele '.repeat(30_000)}</trkpt></trkseg></trk></gpx>`;
+    const eleRes = parseGpx(unclosedEle);
+    assert.equal(eleRes.ok, true);
+    assert.equal(eleRes.elevationGainMeters, 0);
+
+    // 2. Empty lat="" / lon="" must NOT map to (0, 0)
+    const emptyCoords = `<gpx version="1.1"><trk><trkseg>
+        <trkpt lat="" lon="-122.42"/>
+        <trkpt lat="37.77" lon="   "/>
+        <trkpt lat="" lon=""/>
+    </trkseg></trk></gpx>`;
+    assert.equal(parseGpx(emptyCoords).ok, false);
+
+    // 3. Empty <trkseg>, non-finite <ele>, and plain-text <img src=x onerror=alert(1)> preservation
+    const mixedGpx = `<gpx version="1.1"><trk>
+        <name><![CDATA[<img src=x onerror=alert(1)>]]></name>
+        <desc>&lt;img src=x onerror=alert(1)&gt;</desc>
+        <trkseg></trkseg>
+        <trkseg>
+            <trkpt lat="37.77" lon="-122.42"><ele>Infinity</ele></trkpt>
+            <trkpt lat="37.78" lon="-122.42"><ele>NaN</ele></trkpt>
+        </trkseg>
+    </trk></gpx>`;
+    const parsedMixed = parseGpx(mixedGpx);
+    assert.equal(parsedMixed.ok, true);
+    assert.equal(parsedMixed.title, '<img src=x onerror=alert(1)>');
+    assert.equal(parsedMixed.notes, '<img src=x onerror=alert(1)>');
+    assert.equal(parsedMixed.segmentCount, 1);
+    assert.equal(parsedMixed.pointCount, 2);
+    assert.equal(parsedMixed.elevationGainMeters, 0);
+});
+
+test('parseBackupJson fails closed without RangeError on extreme finite timestamps like 1e20', () => {
+    const extremeBackup = {
+        schemaVersion: 1,
+        exportedAtMs: 1e20,
+        shoes: [],
+        runs: [
+            {
+                id: 1,
+                status: 'COMPLETED',
+                title: 'Far Future Timestamp',
+                startedAtMs: 1e20,
+                movingTimeMs: 120_000,
+                distanceMeters: 1_000,
+                elevationGainMeters: 0,
+            },
+        ],
+        trackPoints: [],
+        splits: [],
+        personalRecords: [],
+    };
+    const parsed = parseBackupJson(JSON.stringify(extremeBackup));
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.exportedAtIso, null);
+    assert.equal(parsed.runs[0].startedAtIso, null);
+});

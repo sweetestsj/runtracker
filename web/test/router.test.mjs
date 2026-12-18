@@ -14,8 +14,13 @@ test('normalizeBasePath normalizes leading/trailing slashes and rejects unsafe p
 });
 
 test('resolveRoute handles bare basePath 308 redirect and both prefixed and unprefixed routes', () => {
-    // Bare /runtracker redirects 308 -> /runtracker/
+    // Bare /runtracker (with or without query string) redirects 308 -> /runtracker/
     assert.deepEqual(resolveRoute('/runtracker', '/runtracker'), {
+        kind: 'redirect',
+        status: 308,
+        location: '/runtracker/',
+    });
+    assert.deepEqual(resolveRoute('/runtracker?foo=1', '/runtracker'), {
         kind: 'redirect',
         status: 308,
         location: '/runtracker/',
@@ -67,11 +72,16 @@ test('resolveRoute handles bare basePath 308 redirect and both prefixed and unpr
 
 test('resolveRoute and isSafeApkId fail closed on path traversal, encoded dots, null bytes, and non-allowlisted files', () => {
     const hostileUrls = [
+        '/../etc/passwd',
         '/runtracker/../server.mjs',
+        '/runtracker//',
         '/runtracker/apk/..',
+        '/runtracker/apk/..%2fsecret.apk',
         '/runtracker/apk/../secret.apk',
         '/runtracker/apk/%2e%2e/secret.apk',
         '/runtracker/apk/%2E%2E%2Fsecret.apk',
+        '/runtracker/apk/%252e%252e/secret.apk',
+        '/runtracker/%252e%252e/server.mjs',
         '/runtracker/apk/foo\\bar.apk',
         '/runtracker/apk/app%00.apk',
         '/runtracker/apk/app..debug.apk',

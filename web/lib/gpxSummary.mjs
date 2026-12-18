@@ -4,6 +4,7 @@ const METERS_PER_MILE = 1_609.344;
 const FEET_PER_METER = 3.28084;
 const ELEVATION_HYSTERESIS_METERS = 3.0;
 const MAX_INPUT_CHARS = 25 * 1024 * 1024;
+const MAX_DATE_MS = 8.64e15;
 
 export function isValidCoord(lat, lon) {
     return (
@@ -16,6 +17,15 @@ export function isValidCoord(lat, lon) {
         lon >= -180 &&
         lon <= 180
     );
+}
+
+export function toIsoOrNull(ms) {
+    if (typeof ms !== 'number' || !Number.isFinite(ms) || Math.abs(ms) > MAX_DATE_MS) {
+        return null;
+    }
+    const d = new Date(ms);
+    if (Number.isNaN(d.getTime())) return null;
+    return d.toISOString();
 }
 
 export function haversineMeters(lat1, lon1, lat2, lon2) {
@@ -145,22 +155,160 @@ export function decodeXmlEntities(text) {
     });
 }
 
-function extractFirstTagText(block, tagName) {
-    const re = new RegExp(`<${tagName}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tagName}>`, 'i');
-    const m = re.exec(block);
-    if (!m) return '';
-    const raw = m[1];
-    const cdata = /^\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*$/.exec(raw);
-    if (cdata) return cdata[1].trim();
-    return decodeXmlEntities(raw).trim();
+function stripXmlComments(src) {
+    let out = '';
+    let pos = 0;
+    while (pos < src.length) {
+        const start = src.indexOf('<!--', pos);
+        if (start === -1) {
+            out += pos === 0 ? src : src.slice(pos);
+            break;
+        }
+        out += src.slice(pos, start);
+        const end = src.indexOf('-->', start + 4);
+        if (end === -1) {
+            break;
+        }
+        pos = end + 3;
+    }
+    return out;
+}
+
+function isTagBoundary(ch) {
+    return ch === '>' || ch === '/' || ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
+}
+
+function findOpenTagClose(src, openStart) {
+    let quote = '';
+    for (let i = openStart; i < src.length; i++) {
+        const ch = src[i];
+        if (quote !== '') {
+            if (ch === quote) quote = '';
+        } else if (ch === '"' || ch === "'") {
+            quote = ch;
+        } else if (ch === '>') {
+            return i;
+        }
+    }
+    return -1;
+}
+
+function findNextOpenTag(src, lowerSrc, lowerTag, fromIdx) {
+    const needle = `<${lowerTag}`;
+    let pos = fromIdx;
+    while (pos < lowerSrc.length) {
+        const idx = lowerSrc.indexOf(needle, pos);
+        if (idx === -1) return null;
+        const afterIdx = idx + needle.length;
+        if (afterIdx < lowerSrc.length && isTagBoundary(lowerSrc[afterIdx])) {
+            const gtIdx = findOpenTagClose(src, afterIdx);
+            if (gtIdx === -1) return null;
+            const selfClosing = gtIdx > idx && src[gtIdx - 1] === '/';
+            const attrEnd = selfClosing ? gtIdx - 1 : gtIdx;
+            return {
+                openStart: idx,
+                attrString: src.slice(afterIdx, attrEnd),
+                gtIdx,
+                selfClosing,
+            };
+        }
+        pos = afterIdx;
+    }
+    return null;
+}
+
+function extractFirstTagBlock(src, lowerSrc, lowerTag) {
+    const open = findNextOpenTag(src, lowerSrc, lowerTag, 0);
+    if (!open) return '';
+    if (open.selfClosing) return '';
+    const closeNeedle = `</${lowerTag}>`;
+    const closeIdx = lowerSrc.indexOf(closeNeedle, open.gtIdx + 1);
+    if (closeIdx === -1) return '';
+    return src.slice(open.gtIdx + 1, closeIdx);
+}
+
+function collectTagBlocks(src, lowerSrc, lowerTag) {
+    const blocks = [];
+    const closeNeedle = `</${lowerTag}>`;
+    let pos = 0;
+    while (pos < lowerSrc.length) {
+        const open = findNextOpenTag(src, lowerSrc, lowerTag, pos);
+        if (!open) break;
+        if (open.selfClosing) {
+            blocks.push({ attrString: open.attrString, inner: '' });
+            pos = open.gtIdx + 1;
+            continue;
+        }
+        const closeIdx = lowerSrc.indexOf(closeNeedle, open.gtIdx + 1);
+        if (closeIdx === -1) break;
+        blocks.push({
+            attrString: open.attrString,
+            inner: src.slice(open.gtIdx + 1, closeIdx),
+        });
+        pos = closeIdx + closeNeedle.length;
+    }
+    return blocks;
+}
+
+function unwrapTagText(raw) {
+    if (!raw) return '';
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('<![CDATA[') && trimmed.endsWith(']]>')) {
+        return trimmed.slice(9, -3).trim();
+    }
+    return decodeXmlEntities(trimmed).trim();
+}
+
+function extractFirstTagText(src, lowerSrc, lowerTag) {
+    return unwrapTagText(extractFirstTagBlock(src, lowerSrc, lowerTag));
 }
 
 function parseAttributes(attrString) {
     const attrs = {};
-    const re = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-    let m;
-    while ((m = re.exec(attrString)) !== null) {
-        attrs[m[1]] = decodeXmlEntities(m[2] ?? m[3] ?? '');
+    if (!attrString || attrString.length === 0) return attrs;
+    let i = 0;
+    const len = attrString.length;
+    while (i < len) {
+        while (i < len && (attrString[i] === ' ' || attrString[i] === '\t' || attrString[i] === '\n' || attrString[i] === '\r')) {
+            i++;
+        }
+        if (i >= len) break;
+        const nameStart = i;
+        while (
+            i < len &&
+            attrString[i] !== '=' &&
+            attrString[i] !== ' ' &&
+            attrString[i] !== '\t' &&
+            attrString[i] !== '\n' &&
+            attrString[i] !== '\r'
+        ) {
+            i++;
+        }
+        const name = attrString.slice(nameStart, i);
+        while (i < len && (attrString[i] === ' ' || attrString[i] === '\t' || attrString[i] === '\n' || attrString[i] === '\r')) {
+            i++;
+        }
+        if (i >= len || attrString[i] !== '=') continue;
+        i++; // '='
+        while (i < len && (attrString[i] === ' ' || attrString[i] === '\t' || attrString[i] === '\n' || attrString[i] === '\r')) {
+            i++;
+        }
+        if (i >= len) break;
+        const quote = attrString[i];
+        if (quote !== '"' && quote !== "'") {
+            while (i < len && attrString[i] !== ' ' && attrString[i] !== '\t' && attrString[i] !== '\n' && attrString[i] !== '\r') {
+                i++;
+            }
+            continue;
+        }
+        i++;
+        const valStart = i;
+        const valEnd = attrString.indexOf(quote, valStart);
+        if (valEnd === -1) break;
+        if (name.length > 0) {
+            attrs[name] = decodeXmlEntities(attrString.slice(valStart, valEnd));
+        }
+        i = valEnd + 1;
     }
     return attrs;
 }
@@ -170,23 +318,30 @@ export function parseGpx(xmlText) {
         return { ok: false, error: 'GPX input is empty or exceeds size limit' };
     }
     const trimmed = xmlText.trim();
-    if (!/<gpx[\s>]/i.test(trimmed) || !/<\/gpx>/i.test(trimmed)) {
+    const trimmedLower = trimmed.toLowerCase();
+    const gpxOpen = findNextOpenTag(trimmed, trimmedLower, 'gpx', 0);
+    if (!gpxOpen || !trimmedLower.includes('</gpx>')) {
         return { ok: false, error: 'Invalid GPX document: missing <gpx> root element' };
     }
 
-    const stripped = trimmed.replace(/<!--[\s\S]*?-->/g, '');
-    const metadataMatch = /<metadata(?:\s[^>]*)?>([\s\S]*?)<\/metadata>/i.exec(stripped);
-    const metadataBlock = metadataMatch ? metadataMatch[1] : '';
-    const trkMatch = /<trk(?:\s[^>]*)?>([\s\S]*?)<\/trk>/i.exec(stripped);
-    const trkBlock = trkMatch ? trkMatch[1] : stripped;
+    const stripped = stripXmlComments(trimmed);
+    const lowerStripped = stripped.toLowerCase();
+    const metadataBlock = extractFirstTagBlock(stripped, lowerStripped, 'metadata');
+    const lowerMetadata = metadataBlock.toLowerCase();
+    const trkBlockRaw = extractFirstTagBlock(stripped, lowerStripped, 'trk');
+    const trkBlock = trkBlockRaw || stripped;
+    const lowerTrk = trkBlock.toLowerCase();
 
-    const title = extractFirstTagText(trkBlock, 'name') || extractFirstTagText(metadataBlock, 'name') || 'Untitled Run';
-    const notes = extractFirstTagText(trkBlock, 'desc');
-    const runType = extractFirstTagText(trkBlock, 'type') || 'RUN';
-    const metadataTimeRaw = extractFirstTagText(metadataBlock, 'time');
+    const title =
+        extractFirstTagText(trkBlock, lowerTrk, 'name') ||
+        extractFirstTagText(metadataBlock, lowerMetadata, 'name') ||
+        'Untitled Run';
+    const notes = extractFirstTagText(trkBlock, lowerTrk, 'desc');
+    const runType = extractFirstTagText(trkBlock, lowerTrk, 'type') || 'RUN';
+    const metadataTimeRaw = extractFirstTagText(metadataBlock, lowerMetadata, 'time');
 
-    const segMatches = [...trkBlock.matchAll(/<trkseg(?:\s[^>]*)?>([\s\S]*?)<\/trkseg>/gi)];
-    const rawSegBlocks = segMatches.length > 0 ? segMatches.map((m) => m[1]) : [trkBlock];
+    const segMatches = collectTagBlocks(trkBlock, lowerTrk, 'trkseg');
+    const rawSegBlocks = segMatches.length > 0 ? segMatches.map((m) => m.inner) : [trkBlock];
 
     const segments = [];
     const allAltitudes = [];
@@ -195,26 +350,29 @@ export function parseGpx(xmlText) {
     let firstTsMs = null;
     let lastTsMs = null;
 
-    const trkptRe = /<trkpt\b([^>]*?)(?:\/>|>([\s\S]*?)<\/trkpt>)/gi;
-
     for (const segBody of rawSegBlocks) {
         const segPoints = [];
-        trkptRe.lastIndex = 0;
-        let ptMatch;
-        while ((ptMatch = trkptRe.exec(segBody)) !== null) {
-            const attrs = parseAttributes(ptMatch[1] || '');
-            const lat = Number(attrs.lat);
-            const lon = Number(attrs.lon);
+        const lowerSegBody = segBody.toLowerCase();
+        const ptBlocks = collectTagBlocks(segBody, lowerSegBody, 'trkpt');
+        for (const ptBlock of ptBlocks) {
+            const attrs = parseAttributes(ptBlock.attrString);
+            const rawLat = typeof attrs.lat === 'string' ? attrs.lat.trim() : '';
+            const rawLon = typeof attrs.lon === 'string' ? attrs.lon.trim() : '';
+            if (rawLat === '' || rawLon === '') continue;
+
+            const lat = Number(rawLat);
+            const lon = Number(rawLon);
             if (!isValidCoord(lat, lon)) continue;
 
-            const inner = ptMatch[2] || '';
-            const eleRaw = extractFirstTagText(inner, 'ele');
+            const inner = ptBlock.inner;
+            const lowerInner = inner.toLowerCase();
+            const eleRaw = extractFirstTagText(inner, lowerInner, 'ele');
             const ele = eleRaw !== '' ? Number(eleRaw) : NaN;
             if (Number.isFinite(ele)) {
                 allAltitudes.push(ele);
             }
 
-            const timeRaw = extractFirstTagText(inner, 'time');
+            const timeRaw = extractFirstTagText(inner, lowerInner, 'time');
             const tsMs = timeRaw !== '' ? Date.parse(timeRaw) : NaN;
             if (Number.isFinite(tsMs)) {
                 if (firstTsMs === null) firstTsMs = tsMs;
@@ -264,7 +422,7 @@ export function parseGpx(xmlText) {
         title,
         notes,
         runType,
-        startedAtIso: startedAtMs !== null ? new Date(startedAtMs).toISOString() : null,
+        startedAtIso: toIsoOrNull(startedAtMs),
         distanceMeters,
         durationMs,
         avgPaceSecPerKm,
@@ -373,7 +531,7 @@ export function parseBackupJson(jsonText) {
             runType: typeof run.runType === 'string' ? run.runType : 'EASY',
             status,
             startedAtMs,
-            startedAtIso: new Date(startedAtMs).toISOString(),
+            startedAtIso: toIsoOrNull(startedAtMs),
             distanceMeters: dist,
             durationMs: movingMs,
             avgPaceSecPerKm,
@@ -395,7 +553,7 @@ export function parseBackupJson(jsonText) {
         ok: true,
         kind: 'backup',
         schemaVersion: parsed.schemaVersion,
-        exportedAtIso: exportedAtMs !== null ? new Date(exportedAtMs).toISOString() : null,
+        exportedAtIso: toIsoOrNull(exportedAtMs),
         runCount: parsed.runs.length,
         completedRunCount,
         shoeCount: parsed.shoes.length,

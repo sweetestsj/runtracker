@@ -105,9 +105,32 @@ test('Companion HTTP server handles redirects, dual-prefix routes, APK streaming
         assert.equal(resp.status, 404, `Expected 404 for ${badPath}`);
     }
 
+    // 7b. Symlink inside apkDir pointing outside apkDir must be rejected cleanly
+    const outsideSecret = path.join(os.tmpdir(), `outside-secret-${Date.now()}.apk`);
+    await fs.writeFile(outsideSecret, Buffer.from('secret-outside-apkdir'));
+    const symlinkApk = path.join(tmpDir, 'escaped.apk');
+    await fs.symlink(outsideSecret, symlinkApk);
+    t.after(async () => {
+        await fs.rm(outsideSecret, { force: true });
+    });
+
+    const symlinkApiResp = await fetch(`${baseUrl}/runtracker/api/apks`);
+    assert.equal(symlinkApiResp.status, 200);
+    const symlinkApiPayload = await symlinkApiResp.json();
+    assert.equal(symlinkApiPayload.apks.some((a) => a.id === 'escaped.apk'), false);
+
+    const symlinkDownloadResp = await fetch(`${baseUrl}/runtracker/apk/escaped.apk`);
+    assert.equal(symlinkDownloadResp.status, 404);
+
     // 8. Unsupported HTTP methods return 405, HEAD returns headers without body
-    const postResp = await fetch(`${baseUrl}/runtracker/api/apks`, { method: 'POST' });
-    assert.equal(postResp.status, 405);
+    for (const method of ['POST', 'DELETE', 'PUT']) {
+        const methodResp = await fetch(`${baseUrl}/runtracker/api/apks`, { method });
+        assert.equal(methodResp.status, 405, `Expected 405 for ${method}`);
+    }
+
+    const headRootResp = await fetch(`${baseUrl}/`, { method: 'HEAD' });
+    assert.equal(headRootResp.status, 200);
+    assert.equal((await headRootResp.arrayBuffer()).byteLength, 0);
 
     const headApkResp = await fetch(`${baseUrl}/runtracker/apk/app-debug.apk`, { method: 'HEAD' });
     assert.equal(headApkResp.status, 200);
