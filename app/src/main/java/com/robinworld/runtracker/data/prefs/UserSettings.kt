@@ -79,6 +79,7 @@ data class UserSettings(
     val cueSpeechRate: Float = DEFAULT_CUE_SPEECH_RATE,
     val cueVoiceGender: VoiceGender = VoiceGender.DEFAULT,
     val cueVoiceTone: VoiceTone = VoiceTone.NEUTRAL,
+    val cueWarmupRampEnabled: Boolean = true,
 ) {
     companion object {
         const val DEFAULT_THRESHOLD_PACE_SEC_PER_KM: Double = 300.0

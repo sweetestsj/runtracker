@@ -41,6 +41,7 @@ class DomainPipelineIntegrationTest {
             audioCuesEnabled = true,
             cueTriggerMode = CueTriggerMode.DISTANCE,
             cueDistanceIntervalMeters = 1_000,
+            cueWarmupRampEnabled = false,
         )
 
         val gpsFilter = GpsFilter(

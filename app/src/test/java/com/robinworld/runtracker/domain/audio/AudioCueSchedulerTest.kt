@@ -16,6 +16,7 @@ class AudioCueSchedulerTest {
                 audioCuesEnabled = true,
                 cueTriggerMode = CueTriggerMode.DISTANCE,
                 cueDistanceIntervalMeters = 500,
+                cueWarmupRampEnabled = false,
             ),
         )
 
@@ -57,6 +58,7 @@ class AudioCueSchedulerTest {
                 audioCuesEnabled = true,
                 cueTriggerMode = CueTriggerMode.DISTANCE,
                 cueDistanceIntervalMeters = 500,
+                cueWarmupRampEnabled = false,
             ),
         )
 
@@ -206,5 +208,239 @@ class AudioCueSchedulerTest {
         val timeScheduler = AudioCueScheduler(timeSettings)
         timeScheduler.restore(distanceMeters = 100.0, movingTimeMs = Long.MAX_VALUE - 500L, newSettings = timeSettings)
         assertNull(timeScheduler.onProgress(CueProgressSnapshot(105.0, Long.MAX_VALUE, isMoving = true)))
+
+        // Warmup ramp enabled with extreme distance must not overflow or re-fire
+        val rampSettings = UserSettings(
+            audioCuesEnabled = true,
+            cueTriggerMode = CueTriggerMode.DISTANCE,
+            cueDistanceIntervalMeters = 250,
+            cueWarmupRampEnabled = true,
+        )
+        val rampScheduler = AudioCueScheduler(rampSettings)
+        rampScheduler.restore(distanceMeters = 1e20, movingTimeMs = 10_000L, newSettings = rampSettings)
+        assertNull(rampScheduler.onProgress(CueProgressSnapshot(1e20, 11_000L)))
+    }
+
+    @Test
+    fun `warmup ramp fires 100m to 500m then every N meters for N=250 500 1000 and falls back for N=50 100 or disabled`() {
+        fun firedMilestones(
+            intervalMeters: Int,
+            warmupRampEnabled: Boolean,
+            maxDistanceMeters: Int,
+            stepMeters: Int = 25,
+        ): List<Int> {
+            val scheduler = AudioCueScheduler(
+                UserSettings(
+                    audioCuesEnabled = true,
+                    cueTriggerMode = CueTriggerMode.DISTANCE,
+                    cueDistanceIntervalMeters = intervalMeters,
+                    cueWarmupRampEnabled = warmupRampEnabled,
+                ),
+            )
+            val fired = ArrayList<Int>()
+            var dist = 0
+            var timeMs = 0L
+            scheduler.onProgress(CueProgressSnapshot(0.0, 0L))
+            while (dist < maxDistanceMeters) {
+                dist += stepMeters
+                timeMs += stepMeters * 300L // 300 sec/km = 300 ms/m
+                scheduler.onProgress(CueProgressSnapshot(dist.toDouble(), timeMs))?.let { cue ->
+                    assertEquals("Split pace at ${dist}m", 300.0, cue.intervalPaceSecPerKm!!, 0.2)
+                    fired.add(dist)
+                }
+            }
+            return fired
+        }
+
+        // Default ramp enabled sequences
+        assertEquals(
+            listOf(100, 200, 300, 400, 500, 750, 1000, 1250, 1500),
+            firedMilestones(intervalMeters = 250, warmupRampEnabled = true, maxDistanceMeters = 1500),
+        )
+        assertEquals(
+            listOf(100, 200, 300, 400, 500, 1000, 1500, 2000),
+            firedMilestones(intervalMeters = 500, warmupRampEnabled = true, maxDistanceMeters = 2000),
+        )
+        assertEquals(
+            listOf(100, 200, 300, 400, 500, 1500, 2500),
+            firedMilestones(intervalMeters = 1000, warmupRampEnabled = true, maxDistanceMeters = 2500),
+        )
+
+        // When N <= 100m or disabled, use standard N, 2N, 3N...
+        assertEquals(
+            listOf(50, 100, 150, 200, 250),
+            firedMilestones(intervalMeters = 50, warmupRampEnabled = true, maxDistanceMeters = 250, stepMeters = 25),
+        )
+        assertEquals(
+            listOf(100, 200, 300, 400, 500, 600),
+            firedMilestones(intervalMeters = 100, warmupRampEnabled = true, maxDistanceMeters = 600, stepMeters = 25),
+        )
+        assertEquals(
+            listOf(250, 500, 750, 1000),
+            firedMilestones(intervalMeters = 250, warmupRampEnabled = false, maxDistanceMeters = 1000, stepMeters = 25),
+        )
+    }
+
+    @Test
+    fun `warmup ramp computes exact interpolated 100m split paces across boundary overshoots`() {
+        val scheduler = AudioCueScheduler(
+            UserSettings(
+                audioCuesEnabled = true,
+                cueTriggerMode = CueTriggerMode.DISTANCE,
+                cueDistanceIntervalMeters = 250,
+                cueWarmupRampEnabled = true,
+            ),
+        )
+        assertNull(scheduler.onProgress(CueProgressSnapshot(0.0, 0L)))
+        assertNull(scheduler.onProgress(CueProgressSnapshot(90.0, 27_000L)))
+
+        // Cross 100m at 110m (300 sec/km = 0.3s/m -> 100m at 30_000ms)
+        val c100 = scheduler.onProgress(CueProgressSnapshot(110.0, 33_000L))
+        assertNotNull(c100)
+        assertEquals(300.0, c100!!.intervalPaceSecPerKm!!, 0.1)
+
+        // Faster 2nd 100m: 110m@33s -> 200m@51s (100m [100->200] took 21s => 210 sec/km)
+        val c200 = scheduler.onProgress(CueProgressSnapshot(200.0, 51_000L))
+        assertNotNull(c200)
+        assertEquals(210.0, c200!!.intervalPaceSecPerKm!!, 0.1)
+    }
+
+    @Test
+    fun `warmup ramp handles GPS jumps across ramp and ramp-to-interval boundary cleanly`() {
+        // Jump inside ramp: 50m -> 350m fires once at 300m, next is 400m
+        val s1 = AudioCueScheduler(
+            UserSettings(
+                audioCuesEnabled = true,
+                cueTriggerMode = CueTriggerMode.DISTANCE,
+                cueDistanceIntervalMeters = 250,
+                cueWarmupRampEnabled = true,
+            ),
+        )
+        assertNull(s1.onProgress(CueProgressSnapshot(0.0, 0L)))
+        assertNull(s1.onProgress(CueProgressSnapshot(50.0, 15_000L)))
+        val jumpInside = s1.onProgress(CueProgressSnapshot(350.0, 105_000L))
+        assertNotNull(jumpInside)
+        assertEquals(300.0, jumpInside!!.intervalPaceSecPerKm!!, 0.2)
+        assertNull(s1.onProgress(CueProgressSnapshot(399.0, 119_700L)))
+        assertNotNull(s1.onProgress(CueProgressSnapshot(400.0, 120_000L)))
+
+        // Jump across 500m ramp end: 450m -> 800m with N=250 fires once at 750m, next is 1000m
+        val s2 = AudioCueScheduler(
+            UserSettings(
+                audioCuesEnabled = true,
+                cueTriggerMode = CueTriggerMode.DISTANCE,
+                cueDistanceIntervalMeters = 250,
+                cueWarmupRampEnabled = true,
+            ),
+        )
+        assertNull(s2.onProgress(CueProgressSnapshot(0.0, 0L)))
+        assertNotNull(s2.onProgress(CueProgressSnapshot(400.0, 120_000L)))
+        assertNull(s2.onProgress(CueProgressSnapshot(450.0, 135_000L)))
+        val jumpAcross = s2.onProgress(CueProgressSnapshot(800.0, 240_000L))
+        assertNotNull(jumpAcross)
+        assertEquals(300.0, jumpAcross!!.intervalPaceSecPerKm!!, 0.2)
+        assertNull(s2.onProgress(CueProgressSnapshot(999.0, 299_700L)))
+        val nextAt1000 = s2.onProgress(CueProgressSnapshot(1000.0, 300_000L))
+        assertNotNull(nextAt1000)
+        assertEquals(300.0, nextAt1000!!.intervalPaceSecPerKm!!, 0.2)
+    }
+
+    @Test
+    fun `warmup ramp live updateSettings and restore resynchronize without stale cues`() {
+        // 1. Toggle false -> true at 350m with N=500 -> next is 400m
+        val s1 = AudioCueScheduler(
+            UserSettings(
+                audioCuesEnabled = true,
+                cueTriggerMode = CueTriggerMode.DISTANCE,
+                cueDistanceIntervalMeters = 500,
+                cueWarmupRampEnabled = false,
+            ),
+        )
+        assertNull(s1.onProgress(CueProgressSnapshot(350.0, 105_000L)))
+        s1.updateSettings(
+            UserSettings(
+                audioCuesEnabled = true,
+                cueTriggerMode = CueTriggerMode.DISTANCE,
+                cueDistanceIntervalMeters = 500,
+                cueWarmupRampEnabled = true,
+            ),
+        )
+        assertNull(s1.onProgress(CueProgressSnapshot(399.0, 119_700L)))
+        assertNotNull(s1.onProgress(CueProgressSnapshot(400.0, 120_000L)))
+
+        // 2. Toggle true -> false at 350m with N=250 -> next is 500m
+        val s2 = AudioCueScheduler(
+            UserSettings(
+                audioCuesEnabled = true,
+                cueTriggerMode = CueTriggerMode.DISTANCE,
+                cueDistanceIntervalMeters = 250,
+                cueWarmupRampEnabled = true,
+            ),
+        )
+        assertNotNull(s2.onProgress(CueProgressSnapshot(300.0, 90_000L)))
+        assertNull(s2.onProgress(CueProgressSnapshot(350.0, 105_000L)))
+        s2.updateSettings(
+            UserSettings(
+                audioCuesEnabled = true,
+                cueTriggerMode = CueTriggerMode.DISTANCE,
+                cueDistanceIntervalMeters = 250,
+                cueWarmupRampEnabled = false,
+            ),
+        )
+        assertNull(s2.onProgress(CueProgressSnapshot(499.0, 149_700L)))
+        assertNotNull(s2.onProgress(CueProgressSnapshot(500.0, 150_000L)))
+
+        // 3. Change interval 500 -> 250 at 600m -> next is 750m
+        val s3 = AudioCueScheduler(
+            UserSettings(
+                audioCuesEnabled = true,
+                cueTriggerMode = CueTriggerMode.DISTANCE,
+                cueDistanceIntervalMeters = 500,
+                cueWarmupRampEnabled = true,
+            ),
+        )
+        // Jumping 0 -> 600m crosses 100..500m and fires once at 500m (next becomes 1000m)
+        assertNotNull(s3.onProgress(CueProgressSnapshot(600.0, 180_000L)))
+        s3.updateSettings(
+            UserSettings(
+                audioCuesEnabled = true,
+                cueTriggerMode = CueTriggerMode.DISTANCE,
+                cueDistanceIntervalMeters = 250,
+                cueWarmupRampEnabled = true,
+            ),
+        )
+        assertNull(s3.onProgress(CueProgressSnapshot(749.0, 224_700L)))
+        assertNotNull(s3.onProgress(CueProgressSnapshot(750.0, 225_000L)))
+
+        // 4. Restore at 250m (next 300m), 500m (next 750m), and 800m (next 1000m)
+        val ramp250 = UserSettings(
+            audioCuesEnabled = true,
+            cueTriggerMode = CueTriggerMode.DISTANCE,
+            cueDistanceIntervalMeters = 250,
+            cueWarmupRampEnabled = true,
+        )
+        val r250 = AudioCueScheduler(ramp250).apply { restore(250.0, 75_000L, ramp250) }
+        assertNull(r250.onProgress(CueProgressSnapshot(299.0, 89_700L)))
+        val r250Cue = r250.onProgress(CueProgressSnapshot(300.0, 90_000L))
+        assertNotNull(r250Cue)
+        assertEquals(300.0, r250Cue!!.intervalPaceSecPerKm!!, 0.2)
+
+        val r500 = AudioCueScheduler(ramp250).apply { restore(500.0, 150_000L, ramp250) }
+        assertNull(r500.onProgress(CueProgressSnapshot(749.0, 224_700L)))
+        assertNotNull(r500.onProgress(CueProgressSnapshot(750.0, 225_000L)))
+
+        val r800 = AudioCueScheduler(ramp250).apply { restore(800.0, 240_000L, ramp250) }
+        assertNull(r800.onProgress(CueProgressSnapshot(999.0, 299_700L)))
+        assertNotNull(r800.onProgress(CueProgressSnapshot(1000.0, 300_000L)))
+
+        // 5. Pure milestone helper fail-closed guards
+        assertEquals(Double.POSITIVE_INFINITY, AudioCueScheduler.nextDistanceMilestoneAfter(Double.NaN, 250.0, true), 0.0)
+        assertEquals(Double.POSITIVE_INFINITY, AudioCueScheduler.nextDistanceMilestoneAfter(-1.0, 250.0, true), 0.0)
+        assertEquals(Double.POSITIVE_INFINITY, AudioCueScheduler.nextDistanceMilestoneAfter(100.0, 0.0, true), 0.0)
+        assertEquals(0.0, AudioCueScheduler.previousDistanceMilestoneAtOrBefore(-5.0, 250.0, true), 0.0)
+        assertEquals(0.0, AudioCueScheduler.previousDistanceMilestoneAtOrBefore(Double.NaN, 250.0, true), 0.0)
+        assertEquals(0.0, AudioCueScheduler.previousDistanceMilestoneAtOrBefore(100.0, -10.0, true), 0.0)
+        assertEquals(500.0, AudioCueScheduler.previousDistanceMilestoneAtOrBefore(500.0, 250.0, true), 0.0)
+        assertEquals(750.0, AudioCueScheduler.nextDistanceMilestoneAfter(500.0, 250.0, true), 0.0)
     }
 }

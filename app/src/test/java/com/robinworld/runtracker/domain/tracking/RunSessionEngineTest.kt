@@ -58,6 +58,7 @@ class RunSessionEngineTest {
             audioCuesEnabled = true,
             cueTriggerMode = CueTriggerMode.DISTANCE,
             cueDistanceIntervalMeters = 500,
+            cueWarmupRampEnabled = false,
         )
         engine.start(runId = 7L, startedAtMs = 1_000_000L, settings = settings)
 

@@ -52,7 +52,11 @@ class AudioCueScheduler(
     private var prevMovingTimeMs: Long = 0L
 
     private var nextDistanceTriggerMeters: Double =
-        settings.cueDistanceIntervalMeters.toDouble()
+        nextDistanceMilestoneAfter(
+            distanceMeters = 0.0,
+            intervalMeters = settings.cueDistanceIntervalMeters.toDouble(),
+            warmupRampEnabled = settings.cueWarmupRampEnabled,
+        )
     private var lastDistanceBoundaryMeters: Double = 0.0
     private var lastDistanceBoundaryMovingTimeMs: Long = 0L
 
@@ -79,9 +83,16 @@ class AudioCueScheduler(
         prevMovingTimeMs = safeMovingMs
 
         val distInterval = clean.cueDistanceIntervalMeters.toDouble()
-        val completedDistBuckets = floor(safeDist / distInterval)
-        nextDistanceTriggerMeters = computeNextDistanceTrigger(safeDist, distInterval)
-        val rawBoundaryMeters = completedDistBuckets * distInterval
+        nextDistanceTriggerMeters = nextDistanceMilestoneAfter(
+            distanceMeters = safeDist,
+            intervalMeters = distInterval,
+            warmupRampEnabled = clean.cueWarmupRampEnabled,
+        )
+        val rawBoundaryMeters = previousDistanceMilestoneAtOrBefore(
+            distanceMeters = safeDist,
+            intervalMeters = distInterval,
+            warmupRampEnabled = clean.cueWarmupRampEnabled,
+        )
         lastDistanceBoundaryMeters = if (rawBoundaryMeters.isFinite()) rawBoundaryMeters else safeDist
         lastDistanceBoundaryMovingTimeMs = if (safeDist > 0.0 && lastDistanceBoundaryMeters > 0.0) {
             ((lastDistanceBoundaryMeters / safeDist) * safeMovingMs)
@@ -113,10 +124,16 @@ class AudioCueScheduler(
                 clean.cueTriggerMode == CueTriggerMode.DISTANCE
         val distanceIntervalChanged =
             old.cueDistanceIntervalMeters != clean.cueDistanceIntervalMeters
+        val warmupRampChanged =
+            old.cueWarmupRampEnabled != clean.cueWarmupRampEnabled
 
-        if (reenabled || switchedToDistance || distanceIntervalChanged) {
+        if (reenabled || switchedToDistance || distanceIntervalChanged || warmupRampChanged) {
             val interval = clean.cueDistanceIntervalMeters.toDouble()
-            nextDistanceTriggerMeters = computeNextDistanceTrigger(latestDistanceMeters, interval)
+            nextDistanceTriggerMeters = nextDistanceMilestoneAfter(
+                distanceMeters = latestDistanceMeters,
+                intervalMeters = interval,
+                warmupRampEnabled = clean.cueWarmupRampEnabled,
+            )
             lastDistanceBoundaryMeters = latestDistanceMeters
             lastDistanceBoundaryMovingTimeMs = latestMovingTimeMs
         }
@@ -219,10 +236,17 @@ class AudioCueScheduler(
         if (dist < nextDistanceTriggerMeters) return null
 
         val intervalMeters = settings.cueDistanceIntervalMeters.toDouble()
-        val k = floor(dist / intervalMeters)
-        val rawTriggeredTarget = k * intervalMeters
+        val rawTriggeredTarget = previousDistanceMilestoneAtOrBefore(
+            distanceMeters = dist,
+            intervalMeters = intervalMeters,
+            warmupRampEnabled = settings.cueWarmupRampEnabled,
+        )
         val triggeredTargetMeters = if (rawTriggeredTarget.isFinite()) rawTriggeredTarget else dist
-        nextDistanceTriggerMeters = computeNextDistanceTrigger(dist, intervalMeters)
+        nextDistanceTriggerMeters = nextDistanceMilestoneAfter(
+            distanceMeters = dist,
+            intervalMeters = intervalMeters,
+            warmupRampEnabled = settings.cueWarmupRampEnabled,
+        )
 
         val stepDist = dist - prevDist
         val crossedMovingTimeMs = if (stepDist > 1e-9) {
@@ -314,13 +338,6 @@ class AudioCueScheduler(
         return timeSamples.last().distanceMeters
     }
 
-    private fun computeNextDistanceTrigger(dist: Double, intervalMeters: Double): Double {
-        val completedBuckets = floor(dist / intervalMeters)
-        if (!completedBuckets.isFinite()) return Double.POSITIVE_INFINITY
-        val next = (completedBuckets + 1.0) * intervalMeters
-        return if (!next.isFinite() || next <= dist) Double.POSITIVE_INFINITY else next
-    }
-
     private fun computeNextTimeTrigger(movingMs: Long, intervalMs: Long): Long? {
         if (intervalMs <= 0L) return null
         val completedBuckets = movingMs / intervalMs
@@ -335,5 +352,67 @@ class AudioCueScheduler(
         if (!distanceMeters.isFinite() || distanceMeters <= 0.5 || durationMs <= 0L) return null
         val pace = (durationMs / 1000.0) / (distanceMeters / GeoMath.METERS_PER_KM)
         return if (pace.isFinite() && pace > 0.0) pace else null
+    }
+
+    companion object {
+        const val WARMUP_STEP_METERS: Double = 100.0
+        const val WARMUP_END_METERS: Double = 500.0
+
+        fun previousDistanceMilestoneAtOrBefore(
+            distanceMeters: Double,
+            intervalMeters: Double,
+            warmupRampEnabled: Boolean,
+        ): Double {
+            if (!distanceMeters.isFinite() || distanceMeters <= 0.0) return 0.0
+            if (!intervalMeters.isFinite() || intervalMeters <= 0.0) return 0.0
+
+            val useRamp = warmupRampEnabled && intervalMeters > WARMUP_STEP_METERS
+            if (!useRamp) {
+                val completedBuckets = floor(distanceMeters / intervalMeters)
+                if (!completedBuckets.isFinite()) return distanceMeters
+                val boundary = completedBuckets * intervalMeters
+                return if (boundary.isFinite() && boundary >= 0.0) boundary else distanceMeters
+            }
+
+            if (distanceMeters < WARMUP_END_METERS) {
+                val completedSteps = floor(distanceMeters / WARMUP_STEP_METERS)
+                return (completedSteps * WARMUP_STEP_METERS).coerceAtLeast(0.0)
+            }
+
+            val postWarmup = distanceMeters - WARMUP_END_METERS
+            val completedPostBuckets = floor(postWarmup / intervalMeters)
+            if (!completedPostBuckets.isFinite()) return distanceMeters
+            val boundary = WARMUP_END_METERS + completedPostBuckets * intervalMeters
+            return if (boundary.isFinite() && boundary >= WARMUP_END_METERS) boundary else distanceMeters
+        }
+
+        fun nextDistanceMilestoneAfter(
+            distanceMeters: Double,
+            intervalMeters: Double,
+            warmupRampEnabled: Boolean,
+        ): Double {
+            if (!distanceMeters.isFinite() || distanceMeters < 0.0) return Double.POSITIVE_INFINITY
+            if (!intervalMeters.isFinite() || intervalMeters <= 0.0) return Double.POSITIVE_INFINITY
+
+            val useRamp = warmupRampEnabled && intervalMeters > WARMUP_STEP_METERS
+            if (!useRamp) {
+                val completedBuckets = floor(distanceMeters / intervalMeters)
+                if (!completedBuckets.isFinite()) return Double.POSITIVE_INFINITY
+                val next = (completedBuckets + 1.0) * intervalMeters
+                return if (!next.isFinite() || next <= distanceMeters) Double.POSITIVE_INFINITY else next
+            }
+
+            if (distanceMeters < WARMUP_END_METERS) {
+                val completedSteps = floor(distanceMeters / WARMUP_STEP_METERS)
+                val next = (completedSteps + 1.0) * WARMUP_STEP_METERS
+                return if (!next.isFinite() || next <= distanceMeters) Double.POSITIVE_INFINITY else next
+            }
+
+            val postWarmup = distanceMeters - WARMUP_END_METERS
+            val completedPostBuckets = floor(postWarmup / intervalMeters)
+            if (!completedPostBuckets.isFinite()) return Double.POSITIVE_INFINITY
+            val next = WARMUP_END_METERS + (completedPostBuckets + 1.0) * intervalMeters
+            return if (!next.isFinite() || next <= distanceMeters) Double.POSITIVE_INFINITY else next
+        }
     }
 }

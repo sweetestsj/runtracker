@@ -25,6 +25,7 @@ object UserSettingsMapper {
     const val KEY_CUE_SPEECH_RATE = "cue_speech_rate"
     const val KEY_CUE_VOICE_GENDER = "cue_voice_gender"
     const val KEY_CUE_VOICE_TONE = "cue_voice_tone"
+    const val KEY_CUE_WARMUP_RAMP_ENABLED = "cue_warmup_ramp_enabled"
 
     const val MIN_CUE_DISTANCE_INTERVAL_METERS = 1
     const val MIN_CUE_TIME_INTERVAL_SECONDS = 1
@@ -84,6 +85,8 @@ object UserSettingsMapper {
             ),
             cueVoiceGender = VoiceGender.fromStorage(raw[KEY_CUE_VOICE_GENDER] as? String),
             cueVoiceTone = VoiceTone.fromStorage(raw[KEY_CUE_VOICE_TONE] as? String),
+            cueWarmupRampEnabled = raw[KEY_CUE_WARMUP_RAMP_ENABLED] as? Boolean
+                ?: defaults.cueWarmupRampEnabled,
         )
     }
 

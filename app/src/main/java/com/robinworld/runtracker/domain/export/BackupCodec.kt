@@ -368,6 +368,7 @@ object BackupCodec {
             UserSettingsMapper.KEY_CUE_SPEECH_RATE to PureJson.numFloat(settings.cueSpeechRate),
             UserSettingsMapper.KEY_CUE_VOICE_GENDER to JsonValue.Str(settings.cueVoiceGender.name),
             UserSettingsMapper.KEY_CUE_VOICE_TONE to JsonValue.Str(settings.cueVoiceTone.name),
+            UserSettingsMapper.KEY_CUE_WARMUP_RAMP_ENABLED to JsonValue.Bool(settings.cueWarmupRampEnabled),
         ),
     )
 
@@ -696,6 +697,7 @@ object BackupCodec {
                 UserSettingsMapper.KEY_CUE_SPEAK_CURRENT_PACE,
                 UserSettingsMapper.KEY_CUE_SPEAK_ELEVATION_GAIN,
                 UserSettingsMapper.KEY_CUE_SPEAK_RUN_EVENTS,
+                UserSettingsMapper.KEY_CUE_WARMUP_RAMP_ENABLED,
                 -> {
                     if (value != JsonValue.Null) {
                         val b = value.asBooleanOrNull() ?: return null
