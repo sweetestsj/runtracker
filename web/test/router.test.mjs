@@ -26,7 +26,7 @@ test('resolveRoute handles bare basePath 308 redirect and both prefixed and unpr
         location: '/runtracker/',
     });
 
-    // Prefixed routes (direct local access http://127.0.0.1:8765/runtracker/...)
+    // Prefixed routes (direct local access http://127.0.0.1:4475/runtracker/...)
     assert.deepEqual(resolveRoute('/runtracker/', '/runtracker'), {
         kind: 'asset',
         file: 'index.html',
