@@ -147,8 +147,7 @@ fi
 RECLAIM_LOCK="${LOCK_DIR}.reclaim"
 LOCK_ACQUIRED=0
 RECLAIM_LOCK_ACQUIRED=0
-TMP_APK_DEBUG=""
-TMP_APK_RELEASE=""
+ACTIVE_TMP_FILE=""
 
 release_dir_lock() {
     local target="$1"
@@ -161,13 +160,9 @@ release_dir_lock() {
 }
 
 cleanup() {
-    if [ -n "$TMP_APK_DEBUG" ]; then
-        rm -f -- "$TMP_APK_DEBUG" 2>/dev/null || true
-        TMP_APK_DEBUG=""
-    fi
-    if [ -n "$TMP_APK_RELEASE" ]; then
-        rm -f -- "$TMP_APK_RELEASE" 2>/dev/null || true
-        TMP_APK_RELEASE=""
+    if [ -n "$ACTIVE_TMP_FILE" ]; then
+        rm -f -- "$ACTIVE_TMP_FILE" 2>/dev/null || true
+        ACTIVE_TMP_FILE=""
     fi
     if [ "$RECLAIM_LOCK_ACQUIRED" -eq 1 ]; then
         release_dir_lock "$RECLAIM_LOCK"
@@ -325,10 +320,23 @@ write_file_atomic() {
     local target_dir target_base tmp_file
     target_dir="$(dirname -- "$target_file")"
     target_base="$(basename -- "$target_file")"
-    mkdir -p -- "$target_dir"
-    tmp_file="$(mktemp "${target_dir}/.${target_base}.XXXXXX")"
-    printf '%s\n' "$value" > "$tmp_file"
-    mv -f -- "$tmp_file" "$target_file"
+    if [ -d "$target_file" ]; then
+        return 1
+    fi
+    if ! mkdir -p -- "$target_dir"; then
+        return 1
+    fi
+    if ! tmp_file="$(mktemp "${target_dir}/.${target_base}.XXXXXX")"; then
+        return 1
+    fi
+    ACTIVE_TMP_FILE="$tmp_file"
+    if ! printf '%s\n' "$value" > "$tmp_file" || ! chmod 0644 "$tmp_file" || ! mv -f -- "$tmp_file" "$target_file"; then
+        rm -f -- "$tmp_file" 2>/dev/null || true
+        ACTIVE_TMP_FILE=""
+        return 1
+    fi
+    ACTIVE_TMP_FILE=""
+    return 0
 }
 
 write_state_sha() {
@@ -342,34 +350,29 @@ write_apk_state_sha() {
 download_release_asset() {
     local url="$1"
     local dest_path="$2"
-    local slot="$3"
     local dest_dir dest_base tmp_path
     dest_dir="$(dirname -- "$dest_path")"
     dest_base="$(basename -- "$dest_path")"
-    mkdir -p -- "$dest_dir"
-    tmp_path="$(mktemp "${dest_dir}/.${dest_base}.XXXXXX")"
-    if [ "$slot" = "debug" ]; then
-        TMP_APK_DEBUG="$tmp_path"
-    else
-        TMP_APK_RELEASE="$tmp_path"
+    if [ -d "$dest_path" ]; then
+        return 1
     fi
-    if curl -fsSL --connect-timeout 10 --max-time 120 -o "$tmp_path" -- "$url" 2>/dev/null && [ -s "$tmp_path" ]; then
-        chmod 0644 "$tmp_path"
-        mv -f -- "$tmp_path" "$dest_path"
-        if [ "$slot" = "debug" ]; then
-            TMP_APK_DEBUG=""
-        else
-            TMP_APK_RELEASE=""
-        fi
-        return 0
+    if ! mkdir -p -- "$dest_dir"; then
+        return 1
     fi
-    rm -f -- "$tmp_path" 2>/dev/null || true
-    if [ "$slot" = "debug" ]; then
-        TMP_APK_DEBUG=""
-    else
-        TMP_APK_RELEASE=""
+    if ! tmp_path="$(mktemp "${dest_dir}/.${dest_base}.XXXXXX")"; then
+        return 1
     fi
-    return 1
+    ACTIVE_TMP_FILE="$tmp_path"
+    if ! curl -fsSL --proto '=http,https' --proto-redir '=http,https' --connect-timeout 10 --max-time 120 -o "$tmp_path" -- "$url" 2>/dev/null \
+        || [ ! -s "$tmp_path" ] \
+        || ! chmod 0644 "$tmp_path" \
+        || ! mv -f -- "$tmp_path" "$dest_path"; then
+        rm -f -- "$tmp_path" 2>/dev/null || true
+        ACTIVE_TMP_FILE=""
+        return 1
+    fi
+    ACTIVE_TMP_FILE=""
+    return 0
 }
 
 sync_release_apks() {
@@ -381,7 +384,9 @@ sync_release_apks() {
     fi
 
     local local_full_sha debug_apk release_apk last_apk_sha apk_missing need_sync
-    local_full_sha="$(git rev-parse --verify "HEAD^{commit}" | tr '[:upper:]' '[:lower:]')"
+    if ! local_full_sha="$(git rev-parse --verify "HEAD^{commit}" 2>/dev/null | LC_ALL=C tr '[:upper:]' '[:lower:]')" || [ -z "$local_full_sha" ]; then
+        return 0
+    fi
     debug_apk="${REPO_DIR}/app/build/outputs/apk/debug/app-debug.apk"
     release_apk="${REPO_DIR}/app/build/outputs/apk/release/app-release-unsigned.apk"
 
@@ -410,7 +415,7 @@ sync_release_apks() {
     fi
 
     local remote_sha_raw remote_sha remote_sha_lower remote_matches_head
-    if ! remote_sha_raw="$(curl -fsSL --connect-timeout 10 --max-time 15 -- "${APK_RELEASE_BASE_URL}/apk-sha.txt" 2>/dev/null)"; then
+    if ! remote_sha_raw="$(curl -fsSL --proto '=http,https' --proto-redir '=http,https' --connect-timeout 10 --max-time 15 -- "${APK_RELEASE_BASE_URL}/apk-sha.txt" 2>/dev/null)"; then
         return 0
     fi
     remote_sha="$(printf '%s' "$remote_sha_raw" | LC_ALL=C tr -d '\r' | LC_ALL=C sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
@@ -429,15 +434,18 @@ sync_release_apks() {
         return 0
     fi
 
-    if ! download_release_asset "${APK_RELEASE_BASE_URL}/app-debug.apk" "$debug_apk" "debug"; then
+    if ! download_release_asset "${APK_RELEASE_BASE_URL}/app-debug.apk" "$debug_apk"; then
         log_utc "Failed to download app-debug.apk from release (sha=${remote_sha_lower}); will retry"
         return 0
     fi
 
     # Release APK is best-effort alongside the required debug APK.
-    download_release_asset "${APK_RELEASE_BASE_URL}/app-release-unsigned.apk" "$release_apk" "release" || true
+    download_release_asset "${APK_RELEASE_BASE_URL}/app-release-unsigned.apk" "$release_apk" || true
 
-    write_apk_state_sha "$remote_sha_lower"
+    if ! write_apk_state_sha "$remote_sha_lower"; then
+        log_utc "Failed to persist APK state (sha=${remote_sha_lower}); will retry"
+        return 0
+    fi
     log_utc "Synced APKs from release (sha=${remote_sha_lower})"
     return 0
 }

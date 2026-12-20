@@ -998,3 +998,164 @@ test('ci.yml restricts GitHub Release APK publishing strictly to push on refs/he
         'APKs must be uploaded before apk-sha.txt so pollers never observe a new SHA with stale APKs',
     );
 });
+
+test('mac-auto-deploy.sh fails closed on chmod/mv/directory errors without poisoning APK state or leaking temp files', async (t) => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'runtracker-apk-mv-fail-'));
+    const bareOrigin = path.join(tmpDir, 'origin.git');
+    const seedWork = path.join(tmpDir, 'seed');
+    const deployedWork = path.join(tmpDir, 'deployed');
+    const lockDir = path.join(tmpDir, 'deploy.lock');
+    const dockerLog = path.join(tmpDir, 'docker.log');
+    const apkStateFile = path.join(tmpDir, 'apk-sha');
+
+    const server = http.createServer((req, res) => {
+        if (req.url === '/apk-sha.txt') {
+            res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end(`${sha1Short}\n`);
+            return;
+        }
+        if (req.url === '/app-debug.apk') {
+            res.writeHead(200, { 'Content-Type': 'application/vnd.android.package-archive' });
+            res.end(Buffer.from('PK-debug-retry-ok'));
+            return;
+        }
+        if (req.url === '/app-release-unsigned.apk') {
+            res.writeHead(200, { 'Content-Type': 'application/vnd.android.package-archive' });
+            res.end(Buffer.from('PK-release-retry-ok'));
+            return;
+        }
+        res.writeHead(404);
+        res.end();
+    });
+
+    const gitEnv = {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'Test User',
+        GIT_AUTHOR_EMAIL: 'test@example.com',
+        GIT_COMMITTER_NAME: 'Test User',
+        GIT_COMMITTER_EMAIL: 'test@example.com',
+    };
+    const runGit = (args, cwd) => {
+        const res = spawnSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' });
+        assert.equal(res.status, 0, `git ${args.join(' ')} failed: ${res.stderr}`);
+        return res.stdout.trim();
+    };
+
+    runGit(['init', '--bare', '-b', 'main', bareOrigin], tmpDir);
+    runGit(['clone', bareOrigin, seedWork], tmpDir);
+    await fs.writeFile(path.join(seedWork, 'VERSION'), '1\n', 'utf8');
+    runGit(['add', 'VERSION'], seedWork);
+    runGit(['commit', '-m', 'initial commit'], seedWork);
+    runGit(['push', '-u', 'origin', 'main'], seedWork);
+    const sha1Short = runGit(['rev-parse', 'HEAD'], seedWork).slice(0, 7);
+    runGit(['clone', bareOrigin, deployedWork], tmpDir);
+
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const releaseBaseUrl = `http://127.0.0.1:${server.address().port}`;
+    t.after(async () => {
+        await new Promise((resolve) => server.close(resolve));
+        await fs.rm(tmpDir, { recursive: true, force: true });
+    });
+
+    // Verify curl calls restrict protocols and redirects strictly to http/https
+    const scriptText = await fs.readFile(DEPLOY_SCRIPT, 'utf8');
+    const curlCalls = scriptText.match(/curl\s+-fsSL[^\n]+/g) || [];
+    assert.equal(curlCalls.length, 2, `Expected 2 curl calls in mac-auto-deploy.sh, found ${curlCalls.length}`);
+    for (const call of curlCalls) {
+        assert.ok(call.includes("--proto '=http,https'"), `Missing --proto guard in: ${call}`);
+        assert.ok(call.includes("--proto-redir '=http,https'"), `Missing --proto-redir guard in: ${call}`);
+    }
+
+    const debugDir = path.join(deployedWork, 'app/build/outputs/apk/debug');
+    const debugApkPath = path.join(debugDir, 'app-debug.apk');
+    const releaseApkPath = path.join(deployedWork, 'app/build/outputs/apk/release/app-release-unsigned.apk');
+    const baseEnv = {
+        ...process.env,
+        NO_PROXY: '127.0.0.1,localhost',
+        RUNTRACKER_REPO_DIR: deployedWork,
+        RUNTRACKER_LOCK_DIR: lockDir,
+        RUNTRACKER_APK_RELEASE_BASE_URL: releaseBaseUrl,
+        RUNTRACKER_APK_STATE_FILE: apkStateFile,
+        DOCKER_STUB_LOG: dockerLog,
+    };
+
+    const runWithStubs = (extraWrapper, env) => {
+        const wrapper = `
+            docker() {
+                if [ "\${1:-}" = "info" ]; then return 0; fi
+                return 0
+            }
+            export -f docker
+            ${extraWrapper}
+            exec "$1"
+        `;
+        return new Promise((resolve) => {
+            const child = spawn('bash', ['-c', wrapper, '_', DEPLOY_SCRIPT], { env });
+            let stdout = '';
+            let stderr = '';
+            child.stdout.on('data', (chunk) => { stdout += chunk; });
+            child.stderr.on('data', (chunk) => { stderr += chunk; });
+            child.on('close', (code) => resolve({ code, stdout, stderr }));
+        });
+    };
+
+    // 1. Failing mv on app-debug.apk must NOT write APK_STATE_FILE, must clean temp files, and must retry cleanly
+    const mvFailRes = await runWithStubs(`
+        mv() {
+            case "$*" in
+                *"/app-debug.apk"*) return 1 ;;
+            esac
+            command mv "$@"
+        }
+        export -f mv
+    `, baseEnv);
+    assert.equal(mvFailRes.code, 0, mvFailRes.stderr);
+    assert.match(mvFailRes.stdout, /Failed to download app-debug\.apk/);
+    assert.equal(await fs.access(apkStateFile).then(() => true).catch(() => false), false);
+    assert.equal(await fs.access(debugApkPath).then(() => true).catch(() => false), false);
+    assert.deepEqual(await fs.readdir(debugDir), []);
+
+    // 2. Failing chmod on app-debug.apk temp file must NOT write APK_STATE_FILE or leak temp files
+    const chmodFailRes = await runWithStubs(`
+        chmod() {
+            case "$*" in
+                *".app-debug.apk."*) return 1 ;;
+            esac
+            command chmod "$@"
+        }
+        export -f chmod
+    `, baseEnv);
+    assert.equal(chmodFailRes.code, 0, chmodFailRes.stderr);
+    assert.match(chmodFailRes.stdout, /Failed to download app-debug\.apk/);
+    assert.equal(await fs.access(apkStateFile).then(() => true).catch(() => false), false);
+    assert.deepEqual(await fs.readdir(debugDir), []);
+
+    // 3. Directory at app-debug.apk destination must fail closed without moving temp file inside it
+    await fs.mkdir(debugApkPath, { recursive: true });
+    const dirDestRes = await runWithStubs('', baseEnv);
+    assert.equal(dirDestRes.code, 0, dirDestRes.stderr);
+    assert.match(dirDestRes.stdout, /Failed to download app-debug\.apk/);
+    assert.equal(await fs.access(apkStateFile).then(() => true).catch(() => false), false);
+    assert.deepEqual(await fs.readdir(debugApkPath), []);
+    await fs.rmdir(debugApkPath);
+
+    // 4. Failing write_apk_state_sha (directory at APK_STATE_FILE) must NOT log Synced APKs or leak temp files
+    const stateDirPath = path.join(tmpDir, 'state-is-dir');
+    await fs.mkdir(stateDirPath, { recursive: true });
+    const stateFailRes = await runWithStubs('', { ...baseEnv, RUNTRACKER_APK_STATE_FILE: stateDirPath });
+    assert.equal(stateFailRes.code, 0, stateFailRes.stderr);
+    assert.match(stateFailRes.stdout, /Failed to persist APK state/);
+    assert.equal(stateFailRes.stdout.includes('Synced APKs from release'), false);
+    assert.deepEqual(await fs.readdir(stateDirPath), []);
+
+    // 5. Next clean tick retries and succeeds atomically
+    await fs.rm(debugApkPath, { force: true });
+    await fs.rm(releaseApkPath, { force: true });
+    const retryOkRes = await runWithStubs('', baseEnv);
+    assert.equal(retryOkRes.code, 0, retryOkRes.stderr);
+    assert.match(retryOkRes.stdout, new RegExp(`Synced APKs from release \\(sha=${sha1Short}\\)`));
+    assert.deepEqual(await fs.readFile(debugApkPath), Buffer.from('PK-debug-retry-ok'));
+    assert.deepEqual(await fs.readFile(releaseApkPath), Buffer.from('PK-release-retry-ok'));
+    assert.equal((await fs.readFile(apkStateFile, 'utf8')).trim(), sha1Short);
+    assert.deepEqual(await fs.readdir(debugDir), ['app-debug.apk']);
+});
