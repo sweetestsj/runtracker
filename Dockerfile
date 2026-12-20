@@ -1,4 +1,4 @@
-FROM eclipse-temurin:21-jdk-jammy
+FROM --platform=linux/amd64 eclipse-temurin:21-jdk-jammy
 
 ENV ANDROID_HOME=/opt/android-sdk
 ENV ANDROID_SDK_ROOT=/opt/android-sdk
@@ -19,6 +19,7 @@ RUN apt-get update \
     && sdkmanager --sdk_root="${ANDROID_HOME}" \
         "platform-tools" \
         "platforms;android-35" \
+        "build-tools;34.0.0" \
         "build-tools;35.0.0"
 
 WORKDIR /workspace

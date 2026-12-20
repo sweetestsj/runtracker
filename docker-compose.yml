@@ -16,6 +16,8 @@ services:
   test:
     profiles: ["tools"]
     build: .
+    image: runtracker-android-sdk:latest
+    platform: linux/amd64
     working_dir: /workspace
     volumes:
       - .:/workspace
@@ -25,6 +27,8 @@ services:
   build-debug:
     profiles: ["tools"]
     build: .
+    image: runtracker-android-sdk:latest
+    platform: linux/amd64
     working_dir: /workspace
     volumes:
       - .:/workspace
@@ -34,6 +38,8 @@ services:
   build-release:
     profiles: ["tools"]
     build: .
+    image: runtracker-android-sdk:latest
+    platform: linux/amd64
     working_dir: /workspace
     volumes:
       - .:/workspace
@@ -43,6 +49,8 @@ services:
   check:
     profiles: ["tools"]
     build: .
+    image: runtracker-android-sdk:latest
+    platform: linux/amd64
     working_dir: /workspace
     volumes:
       - .:/workspace
