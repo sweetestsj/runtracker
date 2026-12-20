@@ -126,14 +126,33 @@ test('mac-auto-deploy.sh rejects invalid branch names and respects active lock d
     await fs.mkdir(gitDir, { recursive: true });
     assert.equal(spawnSync('git', ['init', '-b', 'main', gitDir], { encoding: 'utf8' }).status, 0);
 
-    // Invalid branch names fail closed
-    for (const badBranch of ['', 'main..dev', 'main;rm -rf /']) {
+    // Invalid, empty, and option-like branch names fail closed even when docker daemon is unavailable
+    const noDockerEnv = {
+        ...process.env,
+        RUNTRACKER_REPO_DIR: gitDir,
+        RUNTRACKER_LOCK_DIR: lockDir,
+        DOCKER_HOST: 'unix:///nonexistent-runtracker-test/docker.sock',
+    };
+    for (const badBranch of [
+        '',
+        '--prune',
+        '--all',
+        '-foo',
+        '.hidden',
+        'foo.',
+        'foo.lock',
+        'foo/',
+        'a..b',
+        'a//b',
+        'a@{0}',
+        'a/.b',
+        'a.lock/b',
+        'main;rm -rf /',
+    ]) {
         const res = spawnSync(DEPLOY_SCRIPT, [], {
             env: {
-                ...process.env,
-                RUNTRACKER_REPO_DIR: gitDir,
+                ...noDockerEnv,
                 RUNTRACKER_BRANCH: badBranch,
-                RUNTRACKER_LOCK_DIR: lockDir,
             },
             encoding: 'utf8',
         });
@@ -173,6 +192,43 @@ test('mac-auto-deploy.sh rejects invalid branch names and respects active lock d
         await fs.access(dockerLog).then(() => true).catch(() => false),
         false,
         'docker compose must not run while locked',
+    );
+
+    // PID 1 lock (owned by root / EPERM on non-root) must NOT be stolen
+    await fs.writeFile(path.join(lockDir, 'pid'), '1\n', 'utf8');
+    const pid1Res = spawnSync('bash', ['-c', wrapper, '_', DEPLOY_SCRIPT], {
+        env: {
+            ...process.env,
+            RUNTRACKER_REPO_DIR: gitDir,
+            RUNTRACKER_LOCK_DIR: lockDir,
+            DOCKER_STUB_LOG: dockerLog,
+        },
+        encoding: 'utf8',
+    });
+    assert.equal(pid1Res.status, 0, pid1Res.stderr);
+    assert.equal(await fs.readFile(path.join(lockDir, 'pid'), 'utf8'), '1\n');
+    assert.equal(
+        await fs.access(dockerLog).then(() => true).catch(() => false),
+        false,
+        'docker compose must not run when lock is held by PID 1',
+    );
+
+    // Fresh empty lock dir (missing pid file) must NOT be stolen before stale threshold
+    await fs.rm(path.join(lockDir, 'pid'), { force: true });
+    const freshEmptyRes = spawnSync('bash', ['-c', wrapper, '_', DEPLOY_SCRIPT], {
+        env: {
+            ...process.env,
+            RUNTRACKER_REPO_DIR: gitDir,
+            RUNTRACKER_LOCK_DIR: lockDir,
+            DOCKER_STUB_LOG: dockerLog,
+        },
+        encoding: 'utf8',
+    });
+    assert.equal(freshEmptyRes.status, 0, freshEmptyRes.stderr);
+    assert.equal(
+        await fs.access(lockDir).then(() => true).catch(() => false),
+        true,
+        'Fresh empty lock directory must not be stolen prematurely',
     );
 });
 
@@ -278,6 +334,101 @@ test('mac-auto-deploy.sh stays silent when unchanged, reclaims stale locks, pull
         false,
         'lock dir must be cleaned up after successful deploy',
     );
+
+    // 3. Relative RUNTRACKER_LOCK_DIR & aged empty lock dir (deadlock recovery) + failed compose retry
+    const callerCwd = path.join(tmpDir, 'caller-cwd');
+    await fs.mkdir(callerCwd, { recursive: true });
+    const relLockName = 'relative.lock';
+    const relLockAbs = path.join(callerCwd, relLockName);
+    await fs.mkdir(relLockAbs, { recursive: true });
+    const tenMinAgo = new Date(Date.now() - 600_000);
+    await fs.utimes(relLockAbs, tenMinAgo, tenMinAgo);
+
+    await fs.writeFile(path.join(seedWork, 'VERSION'), '3\n', 'utf8');
+    runGit(['add', 'VERSION'], seedWork);
+    runGit(['commit', '-m', 'third commit'], seedWork);
+    runGit(['push', 'origin', 'main'], seedWork);
+    const thirdShortSha = runGit(['rev-parse', '--short', 'HEAD'], seedWork);
+
+    const failFlag = path.join(tmpDir, 'fail-once');
+    await fs.writeFile(failFlag, '1\n', 'utf8');
+    const retryDockerLog = path.join(tmpDir, 'docker-retry.log');
+    const retryWrapper = `
+        docker() {
+            if [ "\${1:-}" = "info" ]; then return 0; fi
+            printf 'BUILD_SHA=%s ARGS=%s\\n' "\${BUILD_SHA:-}" "$*" >> "$DOCKER_STUB_LOG"
+            if [ -f "$FAIL_ONCE_FLAG" ]; then
+                rm -f "$FAIL_ONCE_FLAG"
+                return 1
+            fi
+            return 0
+        }
+        export -f docker
+        exec "$1"
+    `;
+
+    // First attempt: reclaims aged empty lock, pulls commit 3, fails in docker compose up, cleans relative lock
+    const failDeployRes = spawnSync('bash', ['-c', retryWrapper, '_', DEPLOY_SCRIPT], {
+        cwd: callerCwd,
+        env: {
+            ...process.env,
+            RUNTRACKER_REPO_DIR: deployedWork,
+            RUNTRACKER_LOCK_DIR: relLockName,
+            DOCKER_STUB_LOG: retryDockerLog,
+            FAIL_ONCE_FLAG: failFlag,
+        },
+        encoding: 'utf8',
+    });
+    assert.notEqual(failDeployRes.status, 0, 'Expected non-zero exit when docker compose up fails');
+    assert.equal(runGit(['rev-parse', '--short', 'HEAD'], deployedWork), thirdShortSha);
+    assert.equal(
+        await fs.access(relLockAbs).then(() => true).catch(() => false),
+        false,
+        'Relative lock dir must be cleaned up after cd into repo dir',
+    );
+    assert.equal(
+        await fs.access(path.join(deployedWork, relLockName)).then(() => true).catch(() => false),
+        false,
+        'Relative lock dir must not be created or leaked inside repo dir',
+    );
+    const callerEntries = await fs.readdir(callerCwd);
+    assert.deepEqual(callerEntries, [], `Expected no leftover lock/stale dirs in caller cwd, got: ${callerEntries}`);
+
+    // Second attempt: HEAD == origin/main already, MUST retry docker compose up because previous deploy failed
+    const retryDeployRes = spawnSync('bash', ['-c', retryWrapper, '_', DEPLOY_SCRIPT], {
+        cwd: callerCwd,
+        env: {
+            ...process.env,
+            RUNTRACKER_REPO_DIR: deployedWork,
+            RUNTRACKER_LOCK_DIR: relLockName,
+            DOCKER_STUB_LOG: retryDockerLog,
+            FAIL_ONCE_FLAG: failFlag,
+        },
+        encoding: 'utf8',
+    });
+    assert.equal(retryDeployRes.status, 0, retryDeployRes.stderr);
+    assert.match(retryDeployRes.stdout, new RegExp(`Retrying main deploy: ${thirdShortSha}`));
+    assert.match(retryDeployRes.stdout, new RegExp(`Deployed BUILD_SHA=${thirdShortSha}`));
+    const retryLines = (await fs.readFile(retryDockerLog, 'utf8')).trim().split('\n');
+    assert.equal(retryLines.length, 2);
+    assert.equal(retryLines[0], `BUILD_SHA=${thirdShortSha} ARGS=compose up -d --build --force-recreate`);
+    assert.equal(retryLines[1], `BUILD_SHA=${thirdShortSha} ARGS=compose up -d --build --force-recreate`);
+
+    // Third attempt: state file now matches HEAD == origin/main -> silent exit 0 without re-running compose
+    const steadyRes = spawnSync('bash', ['-c', retryWrapper, '_', DEPLOY_SCRIPT], {
+        cwd: callerCwd,
+        env: {
+            ...process.env,
+            RUNTRACKER_REPO_DIR: deployedWork,
+            RUNTRACKER_LOCK_DIR: relLockName,
+            DOCKER_STUB_LOG: retryDockerLog,
+            FAIL_ONCE_FLAG: failFlag,
+        },
+        encoding: 'utf8',
+    });
+    assert.equal(steadyRes.status, 0, steadyRes.stderr);
+    assert.equal(steadyRes.stdout, '');
+    assert.equal((await fs.readFile(retryDockerLog, 'utf8')).trim().split('\n').length, 2);
 });
 
 test('install-mac-autodeploy.sh generates valid escaped plist idempotently, supports --dry-run and --uninstall', async (t) => {
@@ -363,9 +514,34 @@ test('install-mac-autodeploy.sh generates valid escaped plist idempotently, supp
     });
     assert.equal(repeatUninstallRes.status, 0, repeatUninstallRes.stderr);
 
-    // 4. Unknown flag fails closed
+    // 4. Unknown flag fails closed, --help documents --dry-run, and missing launchctl fails BEFORE writing plist
     const badArgRes = spawnSync(INSTALL_SCRIPT, ['--bogus'], { encoding: 'utf8' });
     assert.notEqual(badArgRes.status, 0);
+
+    const helpRes = spawnSync(INSTALL_SCRIPT, ['--help'], { encoding: 'utf8' });
+    assert.equal(helpRes.status, 0);
+    assert.match(helpRes.stdout, /--dry-run/);
+    assert.match(helpRes.stdout, /--uninstall/);
+
+    const cleanAgentsDir = path.join(tmpDir, 'NoLaunchctlAgents');
+    const noLaunchctlRes = spawnSync(INSTALL_SCRIPT, [], {
+        env: {
+            ...process.env,
+            PATH: '/usr/bin:/bin',
+            CDPATH: tmpDir,
+            RUNTRACKER_SKIP_LAUNCHCTL: '0',
+            RUNTRACKER_LAUNCH_AGENTS_DIR: cleanAgentsDir,
+            RUNTRACKER_LOGS_DIR: logsDir,
+            RUNTRACKER_REPO_DIR: repoDir,
+        },
+        encoding: 'utf8',
+    });
+    assert.notEqual(noLaunchctlRes.status, 0, 'Expected failure when launchctl is absent without --dry-run');
+    assert.equal(
+        await fs.access(path.join(cleanAgentsDir, 'com.runtracker.autodeploy.plist')).then(() => true).catch(() => false),
+        false,
+        'Must not write a stray plist when launchctl is unavailable',
+    );
 });
 
 test('docker-compose.yml binds web to 127.0.0.1 and passes BUILD_SHA', async () => {

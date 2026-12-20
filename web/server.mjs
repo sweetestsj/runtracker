@@ -108,6 +108,7 @@ function sanitizeBuildSha(value) {
     const trimmed = value.trim();
     if (!trimmed) return 'dev';
     if (!/^[A-Za-z0-9._+-]{1,64}$/.test(trimmed)) return 'dev';
+    if (!/[A-Za-z0-9]/.test(trimmed)) return 'dev';
     return trimmed;
 }
 
