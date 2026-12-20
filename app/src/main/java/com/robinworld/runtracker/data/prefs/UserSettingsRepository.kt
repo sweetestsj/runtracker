@@ -149,6 +149,10 @@ class UserSettingsRepository @Inject constructor(
         dataStore.edit { it[KEY_CUE_VOICE_TONE] = tone.name }
     }
 
+    suspend fun setCueWarmupRampEnabled(enabled: Boolean) {
+        dataStore.edit { it[KEY_CUE_WARMUP_RAMP_ENABLED] = enabled }
+    }
+
     suspend fun resetToDefaults() {
         dataStore.edit { preferences ->
             preferences.clear()
@@ -185,6 +189,7 @@ class UserSettingsRepository @Inject constructor(
         preferences[KEY_CUE_SPEECH_RATE] = settings.cueSpeechRate
         preferences[KEY_CUE_VOICE_GENDER] = settings.cueVoiceGender.name
         preferences[KEY_CUE_VOICE_TONE] = settings.cueVoiceTone.name
+        preferences[KEY_CUE_WARMUP_RAMP_ENABLED] = settings.cueWarmupRampEnabled
     }
 
     companion object {
@@ -223,5 +228,7 @@ class UserSettingsRepository @Inject constructor(
         val KEY_CUE_SPEECH_RATE = floatPreferencesKey(UserSettingsMapper.KEY_CUE_SPEECH_RATE)
         val KEY_CUE_VOICE_GENDER = stringPreferencesKey(UserSettingsMapper.KEY_CUE_VOICE_GENDER)
         val KEY_CUE_VOICE_TONE = stringPreferencesKey(UserSettingsMapper.KEY_CUE_VOICE_TONE)
+        val KEY_CUE_WARMUP_RAMP_ENABLED =
+            booleanPreferencesKey(UserSettingsMapper.KEY_CUE_WARMUP_RAMP_ENABLED)
     }
 }

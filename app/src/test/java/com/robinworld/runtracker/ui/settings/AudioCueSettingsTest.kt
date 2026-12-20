@@ -164,6 +164,7 @@ class AudioCueSettingsTest {
                         onSpeechRateChanged = viewModel::setCueSpeechRate,
                         onVoiceGenderSelected = viewModel::setCueVoiceGender,
                         onVoiceToneSelected = viewModel::setCueVoiceTone,
+                        onWarmupRampEnabledChanged = viewModel::setCueWarmupRampEnabled,
                         onTestCueClicked = viewModel::testCue,
                     ),
                 )
@@ -192,13 +193,23 @@ class AudioCueSettingsTest {
         composeRule.onNodeWithText("Enter an integer >= 1").assertIsDisplayed()
         assertEquals(250, runBlocking { repo.settings.first().cueDistanceIntervalMeters })
 
-        // Valid custom distance ("750") clears error and persists
+        // Valid custom distance ("750") clears error and persists; ramp subtitle updates dynamically
         composeRule.onNodeWithTag("cue_custom_distance_input").performTextReplacement("750")
         composeRule.waitUntil(3_000L) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             viewModel.uiState.value.settingsOrNull?.cueDistanceIntervalMeters == 750
         }
         assertEquals(750, runBlocking { repo.settings.first().cueDistanceIntervalMeters })
+        composeRule.onNodeWithText("First 500m Pacing Ramp").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Report at 0.1, 0.2, 0.3, 0.4, 0.5 km, then every 750m").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("cue_warmup_ramp_switch").performScrollTo().assertIsOn()
+        composeRule.onNodeWithTag("cue_warmup_ramp_switch").performClick()
+        composeRule.waitUntil(3_000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            viewModel.uiState.value.settingsOrNull?.cueWarmupRampEnabled == false
+        }
+        assertEquals(false, runBlocking { repo.settings.first().cueWarmupRampEnabled })
+        composeRule.onNodeWithTag("cue_warmup_ramp_switch").assertIsOff()
 
         // Switch to TIME mode and click 60s preset
         composeRule.onNodeWithTag("cue_mode_time").performScrollTo().performClick()
@@ -206,6 +217,7 @@ class AudioCueSettingsTest {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             viewModel.uiState.value.settingsOrNull?.cueTriggerMode == CueTriggerMode.TIME
         }
+        composeRule.onNodeWithTag("cue_warmup_ramp_switch").assertDoesNotExist()
         composeRule.onNodeWithTag("cue_time_preset_60").performScrollTo().performClick()
         composeRule.waitUntil(3_000L) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
@@ -298,6 +310,7 @@ class AudioCueSettingsTest {
                         onSpeechRateChanged = viewModel::setCueSpeechRate,
                         onVoiceGenderSelected = viewModel::setCueVoiceGender,
                         onVoiceToneSelected = viewModel::setCueVoiceTone,
+                        onWarmupRampEnabledChanged = viewModel::setCueWarmupRampEnabled,
                         onTestCueClicked = viewModel::testCue,
                     ),
                 )

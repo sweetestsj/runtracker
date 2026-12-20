@@ -71,6 +71,7 @@ data class AudioCueSettingsCallbacks(
     val onSpeechRateChanged: (Float) -> Unit = {},
     val onVoiceGenderSelected: (VoiceGender) -> Unit = {},
     val onVoiceToneSelected: (VoiceTone) -> Unit = {},
+    val onWarmupRampEnabledChanged: (Boolean) -> Unit = {},
     val onTestCueClicked: () -> Unit = {},
 )
 
@@ -100,6 +101,7 @@ fun AudioCueSettingsRoute(
             onSpeechRateChanged = viewModel::setCueSpeechRate,
             onVoiceGenderSelected = viewModel::setCueVoiceGender,
             onVoiceToneSelected = viewModel::setCueVoiceTone,
+            onWarmupRampEnabledChanged = viewModel::setCueWarmupRampEnabled,
             onTestCueClicked = viewModel::testCue,
         ),
         onNavigateBack = onNavigateBack,
@@ -287,6 +289,42 @@ private fun AudioCueSettingsContent(
                     .fillMaxWidth()
                     .testTag("cue_custom_distance_input"),
             )
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = settings.audioCuesEnabled) {
+                            callbacks.onWarmupRampEnabledChanged(!settings.cueWarmupRampEnabled)
+                        }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "First 500m Pacing Ramp",
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                        Text(
+                            text = "Report at 0.1, 0.2, 0.3, 0.4, 0.5 km, then every ${settings.cueDistanceIntervalMeters}m",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("cue_warmup_ramp_subtitle"),
+                        )
+                    }
+                    Switch(
+                        checked = settings.cueWarmupRampEnabled,
+                        onCheckedChange = callbacks.onWarmupRampEnabledChanged,
+                        enabled = settings.audioCuesEnabled,
+                        modifier = Modifier.testTag("cue_warmup_ramp_switch"),
+                    )
+                }
+            }
         } else if (settings.audioCuesEnabled && settings.cueTriggerMode == CueTriggerMode.TIME) {
             Text(
                 text = "Time Interval (seconds)",

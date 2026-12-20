@@ -248,6 +248,10 @@ class AudioCueSettingsViewModel @Inject constructor(
         viewModelScope.launch { userSettingsRepository.setCueVoiceTone(tone) }
     }
 
+    fun setCueWarmupRampEnabled(enabled: Boolean) {
+        viewModelScope.launch { userSettingsRepository.setCueWarmupRampEnabled(enabled) }
+    }
+
     fun testCue() {
         val settings = uiState.value.settingsOrNull ?: UserSettings()
         val spoken = voiceCueSpeaker.speakTestCue(settings)
