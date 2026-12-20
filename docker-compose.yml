@@ -9,6 +9,7 @@ services:
       BASE_PATH: /runtracker
       PORT: 8765
       APK_DIR: /apks
+      BUILD_SHA: ${BUILD_SHA:-dev}
     volumes:
       - ./app/build/outputs/apk:/apks:ro
     restart: unless-stopped

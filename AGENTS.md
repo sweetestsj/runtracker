@@ -42,7 +42,16 @@
   After merge, close/label linked issues `status:done` and sync local `main`.
 - **Opt-in Human-in-the-loop:** If the user says `"hold for review"` or `"don't auto-merge"`, skip `merger` and present the approved, green-CI PR for the user to merge.
 
-## 5. Communication
+## 5. Auto-Deploy + Auto-Merge + Live-Verification Discipline
+
+- **Local verification first:** Verify every change locally (`node --test web/test/*.test.mjs`, `docker compose config -q`, and `./gradlew test` / `assembleDebug` when applicable) before opening or updating a PR.
+- **PR & Auto-Merge:** Push to a focused feature branch (`issue-<n>-<slug>`), open a non-draft PR with `Closes #<n>`, and auto-merge only after all 5 gates in Section 4 pass (including green CI).
+- **Mandatory Live-Site Verification after every merge:** After every merge to `main`, poll the live RunTracker URL every **60 seconds** for up to **30 minutes**, verifying:
+  1. HTTP `200` on both the health endpoint (`/runtracker/healthz`) and homepage (`/runtracker/`).
+  2. Change-specific proof — e.g., `/runtracker/healthz` returns the expected deployed `buildSha` matching the merged commit short SHA (plus any new route/content checks relevant to the PR).
+- **Fail-and-fix loop:** If live-site verification fails or times out, diagnose the root cause (e.g., inspect `~/Library/Logs/runtracker-autodeploy.log`, container status, or build errors), push a fix PR through the same flow, and report completion **only once live verification passes**.
+
+## 6. Communication
 
 - Keep updates concise and concrete (issue/PR links, commit SHAs, test counts, real findings).
 - **End EVERY message with a very concise `Action needed from you:` line with links where applicable.**
