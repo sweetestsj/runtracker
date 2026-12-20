@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isSafeApkId, normalizeBasePath, resolveRoute } from './lib/router.mjs';
+import { injectBaseHref, isSafeApkId, normalizeBasePath, resolveRoute } from './lib/router.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -13,7 +13,8 @@ export const DEFAULT_PORT = 4475;
 const SECURITY_HEADERS = Object.freeze({
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
-    'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'",
+    'Content-Security-Policy':
+        "default-src 'self'; base-uri 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'",
 });
 
 function applySecurityHeaders(res) {
@@ -218,11 +219,33 @@ export function createServer({
                 sendJson(res, 404, { error: 'Asset not found' }, method);
                 return;
             }
+            if (route.file === 'index.html') {
+                let rawHtml;
+                try {
+                    rawHtml = await fsp.readFile(resolved.filePath, 'utf8');
+                } catch {
+                    sendJson(res, 500, { error: 'Failed to read asset' }, method);
+                    return;
+                }
+                const body = Buffer.from(injectBaseHref(rawHtml, normalizedBase || '/'), 'utf8');
+                applySecurityHeaders(res);
+                res.writeHead(200, {
+                    'Content-Type': route.contentType,
+                    'Content-Length': String(body.length),
+                    'Cache-Control': 'no-cache',
+                });
+                if (method === 'HEAD') {
+                    res.end();
+                    return;
+                }
+                res.end(body);
+                return;
+            }
             applySecurityHeaders(res);
             res.writeHead(200, {
                 'Content-Type': route.contentType,
                 'Content-Length': String(resolved.stat.size),
-                'Cache-Control': route.file === 'index.html' ? 'no-cache' : 'public, max-age=300',
+                'Cache-Control': 'public, max-age=300',
             });
             if (method === 'HEAD') {
                 res.end();

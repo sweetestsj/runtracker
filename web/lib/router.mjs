@@ -24,6 +24,63 @@ export function normalizeBasePath(rawBasePath) {
     return stripped;
 }
 
+const HEAD_OPEN_RE = /<head(?:\s[^>]*)?>/i;
+const HEAD_CLOSE_RE = /<\/head\s*>/i;
+const BASE_TAG_RE = /<base\b[^>]*>/i;
+const BASE_PLACEHOLDER_RE = /<!--\s*BASE_HREF\s*-->/i;
+
+function escapeHtmlAttr(value) {
+    return String(value).replace(/[&"'<>]/g, (ch) => {
+        switch (ch) {
+            case '&':
+                return '&amp;';
+            case '"':
+                return '&quot;';
+            case "'":
+                return '&#39;';
+            case '<':
+                return '&lt;';
+            case '>':
+                return '&gt;';
+            default:
+                return ch;
+        }
+    });
+}
+
+export function buildBaseHref(basePath = '/runtracker') {
+    const norm = normalizeBasePath(basePath);
+    return norm === '' ? '/' : `${norm}/`;
+}
+
+export function injectBaseHref(html, basePath = '/runtracker') {
+    if (typeof html !== 'string') return '';
+    const baseTag = `<base href="${escapeHtmlAttr(buildBaseHref(basePath))}" />`;
+
+    const headOpenMatch = HEAD_OPEN_RE.exec(html);
+    if (!headOpenMatch) {
+        return html;
+    }
+
+    const headStart = headOpenMatch.index + headOpenMatch[0].length;
+    const rest = html.slice(headStart);
+    const headCloseMatch = HEAD_CLOSE_RE.exec(rest);
+    const headEnd = headCloseMatch ? headStart + headCloseMatch.index : html.length;
+    const headContent = html.slice(headStart, headEnd);
+
+    if (BASE_TAG_RE.test(headContent)) {
+        const updatedHead = headContent.replace(BASE_TAG_RE, () => baseTag);
+        return `${html.slice(0, headStart)}${updatedHead}${html.slice(headEnd)}`;
+    }
+
+    if (BASE_PLACEHOLDER_RE.test(headContent)) {
+        const updatedHead = headContent.replace(BASE_PLACEHOLDER_RE, () => baseTag);
+        return `${html.slice(0, headStart)}${updatedHead}${html.slice(headEnd)}`;
+    }
+
+    return `${html.slice(0, headStart)}\n    ${baseTag}${html.slice(headStart)}`;
+}
+
 const STATIC_ASSETS = new Map([
     ['/', { file: 'index.html', contentType: 'text/html; charset=utf-8' }],
     ['/index.html', { file: 'index.html', contentType: 'text/html; charset=utf-8' }],

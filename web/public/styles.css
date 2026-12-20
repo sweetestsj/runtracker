@@ -469,6 +469,7 @@ body {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+[hidden],
 .hidden {
     display: none !important;
 }
