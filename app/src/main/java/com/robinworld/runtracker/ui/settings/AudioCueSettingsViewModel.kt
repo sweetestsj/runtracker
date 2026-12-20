@@ -7,6 +7,8 @@ import com.robinworld.runtracker.data.prefs.UserSettings
 import com.robinworld.runtracker.data.prefs.UserSettingsLoadState
 import com.robinworld.runtracker.data.prefs.UserSettingsMapper
 import com.robinworld.runtracker.data.prefs.UserSettingsRepository
+import com.robinworld.runtracker.data.prefs.VoiceGender
+import com.robinworld.runtracker.data.prefs.VoiceTone
 import com.robinworld.runtracker.service.VoiceCueSpeaker
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -236,6 +238,14 @@ class AudioCueSettingsViewModel @Inject constructor(
     fun setCueSpeechRate(rate: Float) {
         val clean = UserSettingsMapper.sanitizeCueSpeechRate(rate)
         viewModelScope.launch { userSettingsRepository.setCueSpeechRate(clean) }
+    }
+
+    fun setCueVoiceGender(gender: VoiceGender) {
+        viewModelScope.launch { userSettingsRepository.setCueVoiceGender(gender) }
+    }
+
+    fun setCueVoiceTone(tone: VoiceTone) {
+        viewModelScope.launch { userSettingsRepository.setCueVoiceTone(tone) }
     }
 
     fun testCue() {

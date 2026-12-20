@@ -48,6 +48,10 @@ import com.robinworld.runtracker.data.prefs.CueTriggerMode
 import com.robinworld.runtracker.data.prefs.UserSettings
 import com.robinworld.runtracker.data.prefs.UserSettingsLoadState
 import com.robinworld.runtracker.data.prefs.UserSettingsMapper
+import com.robinworld.runtracker.data.prefs.VoiceGender
+import com.robinworld.runtracker.data.prefs.VoiceTone
+import com.robinworld.runtracker.domain.audio.CuePhraseFormatter
+import com.robinworld.runtracker.service.VoiceCueSpeaker
 import java.util.Locale
 
 data class AudioCueSettingsCallbacks(
@@ -65,6 +69,8 @@ data class AudioCueSettingsCallbacks(
     val onSpeakElevationGainChanged: (Boolean) -> Unit = {},
     val onSpeakRunEventsChanged: (Boolean) -> Unit = {},
     val onSpeechRateChanged: (Float) -> Unit = {},
+    val onVoiceGenderSelected: (VoiceGender) -> Unit = {},
+    val onVoiceToneSelected: (VoiceTone) -> Unit = {},
     val onTestCueClicked: () -> Unit = {},
 )
 
@@ -92,6 +98,8 @@ fun AudioCueSettingsRoute(
             onSpeakElevationGainChanged = viewModel::setCueSpeakElevationGain,
             onSpeakRunEventsChanged = viewModel::setCueSpeakRunEvents,
             onSpeechRateChanged = viewModel::setCueSpeechRate,
+            onVoiceGenderSelected = viewModel::setCueVoiceGender,
+            onVoiceToneSelected = viewModel::setCueVoiceTone,
             onTestCueClicked = viewModel::testCue,
         ),
         onNavigateBack = onNavigateBack,
@@ -372,6 +380,73 @@ private fun AudioCueSettingsContent(
 
         HorizontalDivider()
 
+        // Voice & Tone card
+        Card(
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("cue_voice_tone_card"),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "Voice & Tone",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+
+                Text(
+                    text = "Voice",
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    VoiceGender.entries.forEach { gender ->
+                        FilterChip(
+                            selected = settings.cueVoiceGender == gender,
+                            onClick = { callbacks.onVoiceGenderSelected(gender) },
+                            enabled = settings.audioCuesEnabled,
+                            label = { Text(gender.displayLabel()) },
+                            modifier = Modifier.testTag("cue_voice_gender_${gender.name.lowercase(Locale.ROOT)}"),
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Tone",
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    VoiceTone.entries.forEach { tone ->
+                        FilterChip(
+                            selected = settings.cueVoiceTone == tone,
+                            onClick = { callbacks.onVoiceToneSelected(tone) },
+                            enabled = settings.audioCuesEnabled,
+                            label = { Text(tone.displayLabel()) },
+                            modifier = Modifier.testTag("cue_voice_tone_${tone.name.lowercase(Locale.ROOT)}"),
+                        )
+                    }
+                }
+                Text(
+                    text = settings.cueVoiceTone.helperSubtitle(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("cue_voice_tone_subtitle"),
+                )
+            }
+        }
+
         // Speech Rate slider
         val rateFormatted = String.format(Locale.ROOT, "%.2fx", settings.cueSpeechRate)
         Row(
@@ -397,6 +472,42 @@ private fun AudioCueSettingsContent(
             enabled = settings.audioCuesEnabled,
             modifier = Modifier.testTag("cue_speech_rate_slider"),
         )
+
+        // Live Spoken Phrase Preview card
+        val previewSegments = CuePhraseFormatter.formatSegments(
+            announcement = VoiceCueSpeaker.sampleCueAnnouncement(settings),
+            settings = settings,
+        )
+        val livePreviewText = CuePhraseFormatter.formatPreview(previewSegments).ifBlank {
+            if (settings.cueSpeakRunEvents) "Run started." else "Audio cue preview."
+        }
+        Card(
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("cue_live_phrase_preview_card"),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "Spoken Phrase Preview",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = "\"$livePreviewText\"",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.testTag("cue_live_phrase_preview_text"),
+                )
+            }
+        }
 
         // Test Cue button + preview
         Button(
@@ -433,6 +544,28 @@ private fun AudioCueSettingsContent(
 
         Spacer(modifier = Modifier.height(16.dp))
     }
+}
+
+private fun VoiceGender.displayLabel(): String = when (this) {
+    VoiceGender.DEFAULT -> "System"
+    VoiceGender.FEMALE -> "Female"
+    VoiceGender.MALE -> "Male"
+}
+
+private fun VoiceTone.displayLabel(): String = when (this) {
+    VoiceTone.NEUTRAL -> "Neutral"
+    VoiceTone.ENERGETIC -> "Energetic"
+    VoiceTone.CALM -> "Calm"
+    VoiceTone.DEEP_COACH -> "Deep Coach"
+    VoiceTone.CRISP -> "Crisp"
+}
+
+private fun VoiceTone.helperSubtitle(): String = when (this) {
+    VoiceTone.NEUTRAL -> "Balanced pitch and natural cadence."
+    VoiceTone.ENERGETIC -> "Brighter pitch and brisk coaching pace."
+    VoiceTone.CALM -> "Softer, relaxed pitch and unhurried delivery."
+    VoiceTone.DEEP_COACH -> "Lower, steady pitch with measured cadence."
+    VoiceTone.CRISP -> "Higher, clear articulation for noisy streets."
 }
 
 @Composable

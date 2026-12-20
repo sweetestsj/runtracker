@@ -29,6 +29,8 @@ class UserSettingsMapperTest {
         assertFalse(settings.cueSpeakElevationGain)
         assertTrue(settings.cueSpeakRunEvents)
         assertEquals(1.0f, settings.cueSpeechRate, 0.0f)
+        assertEquals(VoiceGender.DEFAULT, settings.cueVoiceGender)
+        assertEquals(VoiceTone.NEUTRAL, settings.cueVoiceTone)
     }
 
     @Test
@@ -57,6 +59,8 @@ class UserSettingsMapperTest {
             UserSettingsMapper.KEY_CUE_SPEAK_ELEVATION_GAIN to true,
             UserSettingsMapper.KEY_CUE_SPEAK_RUN_EVENTS to false,
             UserSettingsMapper.KEY_CUE_SPEECH_RATE to 1.35f,
+            UserSettingsMapper.KEY_CUE_VOICE_GENDER to "FEMALE",
+            UserSettingsMapper.KEY_CUE_VOICE_TONE to "DEEP_COACH",
         )
 
         val mapped = UserSettingsMapper.fromMap(raw)
@@ -79,6 +83,8 @@ class UserSettingsMapperTest {
         assertTrue(mapped.cueSpeakElevationGain)
         assertFalse(mapped.cueSpeakRunEvents)
         assertEquals(1.35f, mapped.cueSpeechRate, 0.0f)
+        assertEquals(VoiceGender.FEMALE, mapped.cueVoiceGender)
+        assertEquals(VoiceTone.DEEP_COACH, mapped.cueVoiceTone)
     }
 
     @Test
@@ -93,6 +99,20 @@ class UserSettingsMapperTest {
         assertEquals(CueTriggerMode.DISTANCE, CueTriggerMode.fromStorage("HEART_RATE"))
         assertEquals(CueTriggerMode.DISTANCE, CueTriggerMode.fromStorage("   "))
         assertEquals(CueTriggerMode.DISTANCE, CueTriggerMode.fromStorage(null))
+
+        assertEquals(VoiceGender.FEMALE, VoiceGender.fromStorage(" female "))
+        assertEquals(VoiceGender.MALE, VoiceGender.fromStorage("Male"))
+        assertEquals(VoiceGender.DEFAULT, VoiceGender.fromStorage("ROBOT"))
+        assertEquals(VoiceGender.DEFAULT, VoiceGender.fromStorage(""))
+        assertEquals(VoiceGender.DEFAULT, VoiceGender.fromStorage(null))
+
+        assertEquals(VoiceTone.ENERGETIC, VoiceTone.fromStorage(" energetic "))
+        assertEquals(VoiceTone.DEEP_COACH, VoiceTone.fromStorage("deep_coach"))
+        assertEquals(VoiceTone.CRISP, VoiceTone.fromStorage("Crisp"))
+        assertEquals(VoiceTone.CALM, VoiceTone.fromStorage("CALM"))
+        assertEquals(VoiceTone.NEUTRAL, VoiceTone.fromStorage("HYPE"))
+        assertEquals(VoiceTone.NEUTRAL, VoiceTone.fromStorage("   "))
+        assertEquals(VoiceTone.NEUTRAL, VoiceTone.fromStorage(null))
     }
 
     @Test
@@ -149,6 +169,8 @@ class UserSettingsMapperTest {
             UserSettingsMapper.KEY_CUE_DISTANCE_INTERVAL_METERS to 500.5,
             UserSettingsMapper.KEY_CUE_TIME_INTERVAL_SECONDS to "120",
             UserSettingsMapper.KEY_CUE_SPEECH_RATE to "1.0",
+            UserSettingsMapper.KEY_CUE_VOICE_GENDER to 42,
+            UserSettingsMapper.KEY_CUE_VOICE_TONE to false,
         )
 
         val result = UserSettingsMapper.fromMap(corruptedTypes)
@@ -231,6 +253,8 @@ class UserSettingsMapperTest {
         try {
             assertEquals(DistanceUnit.MILE, DistanceUnit.fromStorage("mile"))
             assertEquals(CueTriggerMode.TIME, CueTriggerMode.fromStorage("time"))
+            assertEquals(VoiceGender.MALE, VoiceGender.fromStorage("male"))
+            assertEquals(VoiceTone.CRISP, VoiceTone.fromStorage("crisp"))
         } finally {
             java.util.Locale.setDefault(previousLocale)
         }

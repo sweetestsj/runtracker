@@ -18,7 +18,11 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.robinworld.runtracker.data.prefs.CueTriggerMode
+import com.robinworld.runtracker.data.prefs.DistanceUnit
 import com.robinworld.runtracker.data.prefs.UserSettingsRepository
+import com.robinworld.runtracker.data.prefs.VoiceGender
+import com.robinworld.runtracker.data.prefs.VoiceTone
+import com.robinworld.runtracker.domain.audio.CueSpeechSegment
 import com.robinworld.runtracker.service.AudioFocusController
 import com.robinworld.runtracker.service.TtsEngine
 import com.robinworld.runtracker.service.UtteranceListener
@@ -56,7 +60,10 @@ class AudioCueSettingsTest {
     private class FakeTtsEngine : TtsEngine {
         var listener: UtteranceListener? = null
         val spoken = ArrayList<String>()
+        val spokenSegments = ArrayList<List<CueSpeechSegment>>()
         var lastRate: Float? = null
+        var lastVoiceGender: VoiceGender? = null
+        var lastVoiceTone: VoiceTone? = null
 
         override fun setOnUtteranceCompletedListener(listener: UtteranceListener) {
             this.listener = listener
@@ -66,10 +73,25 @@ class AudioCueSettingsTest {
             lastRate = rate
         }
 
+        override fun applyVoiceProfile(
+            gender: VoiceGender,
+            tone: VoiceTone,
+            baseSpeechRate: Float,
+        ) {
+            lastVoiceGender = gender
+            lastVoiceTone = tone
+            lastRate = baseSpeechRate * tone.rateMultiplier
+        }
+
         override fun setLanguage(locale: Locale): Boolean = true
 
         override fun speak(text: String, utteranceId: String): Boolean {
-            spoken.add(text)
+            return speakSegments(listOf(CueSpeechSegment(text)), utteranceId)
+        }
+
+        override fun speakSegments(segments: List<CueSpeechSegment>, utteranceId: String): Boolean {
+            spokenSegments.add(segments)
+            spoken.add(segments.joinToString(" ") { it.text })
             listener?.onDone(utteranceId)
             return true
         }
@@ -140,6 +162,8 @@ class AudioCueSettingsTest {
                         onSpeakElevationGainChanged = viewModel::setCueSpeakElevationGain,
                         onSpeakRunEventsChanged = viewModel::setCueSpeakRunEvents,
                         onSpeechRateChanged = viewModel::setCueSpeechRate,
+                        onVoiceGenderSelected = viewModel::setCueVoiceGender,
+                        onVoiceToneSelected = viewModel::setCueVoiceTone,
                         onTestCueClicked = viewModel::testCue,
                     ),
                 )
@@ -197,11 +221,49 @@ class AudioCueSettingsTest {
         }
         assertTrue(runBlocking { repo.settings.first().cueSpeakCurrentPace })
 
-        // Test Cue button speaks formatted phrase via VoiceCueSpeaker and displays preview card
+        // Select Female voice & Deep Coach tone -> persists to DataStore and updates helper subtitle
+        composeRule.onNodeWithTag("cue_voice_gender_female").performScrollTo().performClick()
+        composeRule.waitUntil(3_000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            viewModel.uiState.value.settingsOrNull?.cueVoiceGender == VoiceGender.FEMALE
+        }
+        assertEquals(VoiceGender.FEMALE, runBlocking { repo.settings.first().cueVoiceGender })
+
+        composeRule.onNodeWithTag("cue_voice_tone_deep_coach").performScrollTo().performClick()
+        composeRule.waitUntil(3_000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            viewModel.uiState.value.settingsOrNull?.cueVoiceTone == VoiceTone.DEEP_COACH
+        }
+        assertEquals(VoiceTone.DEEP_COACH, runBlocking { repo.settings.first().cueVoiceTone })
+        composeRule.onNodeWithText("Lower, steady pitch with measured cadence.").performScrollTo().assertIsDisplayed()
+
+        // Live Spoken Phrase Preview updates dynamically with (pause) and new phrasing
+        composeRule.onNodeWithTag("cue_live_phrase_preview_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(
+            "\"Point 25 kilometers in. (pause) Split pace: 4 minutes 58 seconds per kilometer. Average pace: 5 minutes 1 second per kilometer. Time 1 minute 15 seconds. Current pace: 4 minutes 55 seconds per kilometer.\"",
+        ).performScrollTo().assertIsDisplayed()
+
+        // Switching unit to MILE updates live preview immediately
+        runBlocking { repo.setDistanceUnit(DistanceUnit.MILE) }
+        composeRule.waitUntil(3_000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            viewModel.uiState.value.settingsOrNull?.distanceUnit == DistanceUnit.MILE
+        }
+        composeRule.onNodeWithText("per mile", substring = true).performScrollTo().assertIsDisplayed()
+        runBlocking { repo.setDistanceUnit(DistanceUnit.KM) }
+        composeRule.waitUntil(3_000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            viewModel.uiState.value.settingsOrNull?.distanceUnit == DistanceUnit.KM
+        }
+
+        // Test Cue button speaks formatted segments with selected voice gender/tone and displays preview card
         composeRule.onNodeWithTag("cue_test_button").performScrollTo().performClick()
         composeRule.onNodeWithTag("cue_test_preview_card").performScrollTo().assertIsDisplayed()
         assertTrue(fakeTts.spoken.isNotEmpty())
-        assertTrue(fakeTts.spoken.last().contains("Current pace"))
+        assertTrue(fakeTts.spoken.last().contains("Current pace:"))
+        assertEquals(VoiceGender.FEMALE, fakeTts.lastVoiceGender)
+        assertEquals(VoiceTone.DEEP_COACH, fakeTts.lastVoiceTone)
+        assertEquals(350L, fakeTts.spokenSegments.last().first().pauseAfterMs)
 
         // Master switch OFF disables and persists
         composeRule.onNodeWithTag("audio_cue_master_switch").performScrollTo().performClick()
@@ -234,6 +296,8 @@ class AudioCueSettingsTest {
                         onSpeakElevationGainChanged = viewModel::setCueSpeakElevationGain,
                         onSpeakRunEventsChanged = viewModel::setCueSpeakRunEvents,
                         onSpeechRateChanged = viewModel::setCueSpeechRate,
+                        onVoiceGenderSelected = viewModel::setCueVoiceGender,
+                        onVoiceToneSelected = viewModel::setCueVoiceTone,
                         onTestCueClicked = viewModel::testCue,
                     ),
                 )

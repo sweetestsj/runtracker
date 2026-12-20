@@ -27,6 +27,37 @@ enum class CueTriggerMode {
     }
 }
 
+enum class VoiceGender {
+    DEFAULT,
+    FEMALE,
+    MALE;
+
+    companion object {
+        fun fromStorage(raw: String?): VoiceGender {
+            val normalized = raw?.trim()?.uppercase(Locale.ROOT) ?: return DEFAULT
+            return entries.firstOrNull { it.name == normalized } ?: DEFAULT
+        }
+    }
+}
+
+enum class VoiceTone(
+    val pitchMultiplier: Float,
+    val rateMultiplier: Float,
+) {
+    NEUTRAL(1.00f, 1.00f),
+    ENERGETIC(1.12f, 1.08f),
+    CALM(0.92f, 0.92f),
+    DEEP_COACH(0.80f, 0.96f),
+    CRISP(1.18f, 1.02f);
+
+    companion object {
+        fun fromStorage(raw: String?): VoiceTone {
+            val normalized = raw?.trim()?.uppercase(Locale.ROOT) ?: return NEUTRAL
+            return entries.firstOrNull { it.name == normalized } ?: NEUTRAL
+        }
+    }
+}
+
 data class UserSettings(
     val distanceUnit: DistanceUnit = DistanceUnit.KM,
     val thresholdPaceSecPerKm: Double = DEFAULT_THRESHOLD_PACE_SEC_PER_KM,
@@ -46,6 +77,8 @@ data class UserSettings(
     val cueSpeakElevationGain: Boolean = false,
     val cueSpeakRunEvents: Boolean = true,
     val cueSpeechRate: Float = DEFAULT_CUE_SPEECH_RATE,
+    val cueVoiceGender: VoiceGender = VoiceGender.DEFAULT,
+    val cueVoiceTone: VoiceTone = VoiceTone.NEUTRAL,
 ) {
     companion object {
         const val DEFAULT_THRESHOLD_PACE_SEC_PER_KM: Double = 300.0

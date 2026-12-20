@@ -5,8 +5,14 @@ import android.media.AudioAttributes
 import android.media.AudioManager
 import android.speech.tts.TextToSpeech
 import androidx.test.core.app.ApplicationProvider
+import com.robinworld.runtracker.data.prefs.CueTriggerMode
 import com.robinworld.runtracker.data.prefs.DistanceUnit
 import com.robinworld.runtracker.data.prefs.UserSettings
+import com.robinworld.runtracker.data.prefs.VoiceGender
+import com.robinworld.runtracker.data.prefs.VoiceTone
+import com.robinworld.runtracker.domain.audio.CueAnnouncement
+import com.robinworld.runtracker.domain.audio.CueSpeechSegment
+import com.robinworld.runtracker.domain.audio.VoiceProfileSelector
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -30,7 +36,12 @@ class VoiceCueSpeakerTest {
     private class FakeTtsEngine : TtsEngine {
         var listener: UtteranceListener? = null
         var lastSpeechRate: Float? = null
+        var lastPitch: Float? = null
+        var lastVoiceGender: VoiceGender? = null
+        var lastVoiceTone: VoiceTone? = null
+        var lastBaseSpeechRate: Float? = null
         val spokenItems = ArrayList<Pair<String, String>>() // utteranceId to text
+        val spokenSegmentsHistory = ArrayList<Pair<String, List<CueSpeechSegment>>>()
         var stopCalls = 0
         var shutdownCalls = 0
         var shouldFailSpeak = false
@@ -44,11 +55,33 @@ class VoiceCueSpeakerTest {
             lastSpeechRate = rate
         }
 
+        override fun setPitch(pitch: Float) {
+            lastPitch = pitch
+        }
+
+        override fun applyVoiceProfile(
+            gender: VoiceGender,
+            tone: VoiceTone,
+            baseSpeechRate: Float,
+        ) {
+            lastVoiceGender = gender
+            lastVoiceTone = tone
+            lastBaseSpeechRate = baseSpeechRate
+            val profile = VoiceProfileSelector.resolve(emptyList(), gender, tone, baseSpeechRate)
+            lastPitch = profile.pitch
+            lastSpeechRate = profile.speechRate
+        }
+
         override fun setLanguage(locale: Locale): Boolean = true
 
         override fun speak(text: String, utteranceId: String): Boolean {
+            return speakSegments(listOf(CueSpeechSegment(text)), utteranceId)
+        }
+
+        override fun speakSegments(segments: List<CueSpeechSegment>, utteranceId: String): Boolean {
             if (shouldFailSpeak || isStoppedOrShutdown) return false
-            spokenItems.add(utteranceId to text)
+            spokenSegmentsHistory.add(utteranceId to segments)
+            spokenItems.add(utteranceId to segments.joinToString(" ") { it.text })
             return true
         }
 
@@ -169,18 +202,35 @@ class VoiceCueSpeakerTest {
         assertFalse(focus.active)
         assertEquals(1, focus.abandonCount)
 
-        // speakTestCue previews formatted phrase at user's speech rate
+        // speakTestCue previews formatted 250m phrase at user's speech rate, gender, and tone
         val settings = UserSettings(
             distanceUnit = DistanceUnit.KM,
             cueSpeechRate = 0.85f,
             cueSpeakDistance = true,
-            cueSpeakDuration = true,
-            cueSpeakIntervalPace = false,
-            cueSpeakAvgPace = false,
+            cueSpeakDuration = false,
+            cueSpeakIntervalPace = true,
+            cueSpeakAvgPace = true,
+            cueVoiceGender = VoiceGender.FEMALE,
+            cueVoiceTone = VoiceTone.CALM,
         )
         val phrase = speaker.speakTestCue(settings)
-        assertEquals("Distance 1.5 kilometers. Time 7 minutes 32 seconds.", phrase)
-        assertEquals(0.85f, fakeTts.lastSpeechRate!!, 0.0f)
+        assertEquals(
+            "Point 25 kilometers in. Split pace: 4 minutes 58 seconds per kilometer. Average pace: 5 minutes 1 second per kilometer.",
+            phrase,
+        )
+        assertEquals(VoiceGender.FEMALE, fakeTts.lastVoiceGender)
+        assertEquals(VoiceTone.CALM, fakeTts.lastVoiceTone)
+        assertEquals(0.85f, fakeTts.lastBaseSpeechRate!!, 0.0f)
+        assertEquals(0.85f * 0.92f, fakeTts.lastSpeechRate!!, 1e-5f)
+        assertEquals(0.92f + 0.14f, fakeTts.lastPitch!!, 1e-5f)
+        assertEquals(
+            listOf(
+                CueSpeechSegment("Point 25 kilometers in.", pauseAfterMs = 350L),
+                CueSpeechSegment("Split pace: 4 minutes 58 seconds per kilometer.", pauseAfterMs = 0L),
+                CueSpeechSegment("Average pace: 5 minutes 1 second per kilometer.", pauseAfterMs = 0L),
+            ),
+            fakeTts.spokenSegmentsHistory.last().second,
+        )
         assertTrue(focus.active)
 
         // Mute immediately stops TTS, abandons focus, and suppresses subsequent cues
@@ -321,6 +371,112 @@ class VoiceCueSpeakerTest {
         val countAtShutdown = fakeTts.spokenItems.size
         speaker.speak("Post shutdown")
         assertEquals(countAtShutdown, fakeTts.spokenItems.size)
+        assertFalse(focus.active)
+    }
+
+    @Test
+    fun `speakAnnouncement holds audio focus across intermediate segment and pause callbacks until final utteranceId completes`() {
+        val focus = CountingAudioFocusController()
+        val fakeTts = FakeTtsEngine()
+        val speaker = VoiceCueSpeaker(fakeTts, focus)
+
+        val settings = UserSettings(
+            distanceUnit = DistanceUnit.KM,
+            cueSpeakDistance = true,
+            cueSpeakDuration = false,
+            cueSpeakIntervalPace = true,
+            cueSpeakAvgPace = true,
+            cueVoiceGender = VoiceGender.MALE,
+            cueVoiceTone = VoiceTone.DEEP_COACH,
+            cueSpeechRate = 1.0f,
+        )
+        val announcement = CueAnnouncement(
+            triggerMode = CueTriggerMode.DISTANCE,
+            distanceMeters = 250.0,
+            durationMs = 75_000L,
+            intervalPaceSecPerKm = 298.0,
+            avgPaceSecPerKm = 301.0,
+            currentPaceSecPerKm = null,
+            elevationGainMeters = 0.0,
+        )
+
+        val segments = speaker.speakAnnouncement(announcement, settings)
+        assertEquals(3, segments.size)
+        assertEquals(350L, segments[0].pauseAfterMs)
+        assertEquals(VoiceGender.MALE, fakeTts.lastVoiceGender)
+        assertEquals(VoiceTone.DEEP_COACH, fakeTts.lastVoiceTone)
+        assertTrue(focus.active)
+
+        val finalId = fakeTts.spokenSegmentsHistory.single().first
+        // Intermediate segment & pause utterance callbacks must NOT abandon focus early
+        fakeTts.listener!!.onDone("${finalId}_seg_0")
+        fakeTts.listener!!.onDone("${finalId}_pause_0")
+        fakeTts.listener!!.onDone("${finalId}_seg_1")
+        assertTrue("Focus must remain held across 350ms pause", focus.active)
+        assertEquals(0, focus.abandonCount)
+
+        // Final utteranceId releases focus exactly once
+        fakeTts.listener!!.onDone(finalId)
+        assertFalse(focus.active)
+        assertEquals(1, focus.abandonCount)
+
+        // Mute mid-pause immediately abandons focus and ignores late final onDone
+        speaker.speakAnnouncement(announcement, settings)
+        val secondFinalId = fakeTts.spokenSegmentsHistory.last().first
+        assertTrue(focus.active)
+        fakeTts.listener!!.onDone("${secondFinalId}_pause_0")
+        assertTrue(focus.active)
+        speaker.setMuted(true)
+        assertFalse(focus.active)
+        assertEquals(2, focus.abandonCount)
+        fakeTts.listener!!.onDone(secondFinalId)
+        assertEquals(2, focus.abandonCount)
+    }
+
+    @Test
+    fun `AndroidTtsEngine queues multi-segment pause with real utteranceId on final segment and applies voice profile`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val engine = AndroidTtsEngine(context)
+        val focus = CountingAudioFocusController()
+        val speaker = VoiceCueSpeaker(engine, focus)
+
+        val settings = UserSettings(
+            distanceUnit = DistanceUnit.KM,
+            cueSpeakDistance = true,
+            cueSpeakDuration = false,
+            cueSpeakIntervalPace = true,
+            cueSpeakAvgPace = true,
+            cueVoiceGender = VoiceGender.FEMALE,
+            cueVoiceTone = VoiceTone.ENERGETIC,
+            cueSpeechRate = 1.0f,
+        )
+
+        speaker.speakTestCue(settings)
+        val lastTts = ShadowTextToSpeech.getLastTextToSpeechInstance()
+        assertNotNull(lastTts)
+        val shadowTts = Shadows.shadowOf(lastTts)
+        assertTrue(focus.active)
+
+        // Trigger async init SUCCESS -> configures voice/pitch/rate and queues 3 segments + 350ms pause
+        shadowTts.onInitListener.onInit(TextToSpeech.SUCCESS)
+        assertEquals(
+            "Point 25 kilometers in. Split pace: 4 minutes 58 seconds per kilometer. Average pace: 5 minutes 1 second per kilometer.",
+            shadowTts.spokenTextList.joinToString(" "),
+        )
+        assertEquals(
+            listOf(
+                "Point 25 kilometers in.",
+                "Split pace: 4 minutes 58 seconds per kilometer.",
+                "Average pace: 5 minutes 1 second per kilometer.",
+            ),
+            shadowTts.spokenTextList,
+        )
+        assertEquals(1, shadowTts.queueMode.let { if (it == TextToSpeech.QUEUE_ADD) 1 else 0 })
+
+        // Switch back to DEFAULT gender + NEUTRAL tone cleanly without crashing on Robolectric voices
+        speaker.speak("Reset voice.", speechRate = 1.0f, voiceGender = VoiceGender.DEFAULT, voiceTone = VoiceTone.NEUTRAL)
+        assertTrue(focus.active)
+        speaker.shutdown()
         assertFalse(focus.active)
     }
 }

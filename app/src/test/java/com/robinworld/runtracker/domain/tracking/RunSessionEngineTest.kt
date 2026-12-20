@@ -105,8 +105,8 @@ class RunSessionEngineTest {
 
         // Should have fired cues at 505m (500m threshold) and 1010m (1000m threshold)
         assertEquals(2, progressCues.size)
-        assertTrue(progressCues[0].spokenText.contains("505 meters"))
-        assertTrue(progressCues[1].spokenText.contains("1 kilometer"))
+        assertTrue("Expected ~505m cue, got: ${progressCues[0].spokenText}", progressCues[0].spokenText.contains("Point 5 kilometers in."))
+        assertTrue("Expected ~1010m cue, got: ${progressCues[1].spokenText}", progressCues[1].spokenText.contains("1 point 01 kilometers in."))
 
         val finish = engine.finish(nowMs = 1_300_000L)
         assertEquals(RunSessionState.FINISHED, finish.snapshot.state)
@@ -371,7 +371,7 @@ class RunSessionEngineTest {
             nowMs = 340_000L,
         )
         assertEquals(1, post2.cues.filterIsInstance<SessionCue.Progress>().size)
-        assertTrue(post2.cues.filterIsInstance<SessionCue.Progress>().single().spokenText.contains("1.2 kilometers"))
+        assertTrue("Expected 1.2km cue, got: ${post2.cues.filterIsInstance<SessionCue.Progress>().single().spokenText}", post2.cues.filterIsInstance<SessionCue.Progress>().single().spokenText.contains("1 point 2 kilometers in."))
         assertEquals(2, engine.pendingFlushCount())
 
         val summary = engine.finish(nowMs = 340_000L).summary!!

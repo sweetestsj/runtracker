@@ -6,6 +6,8 @@ import com.robinworld.runtracker.data.db.RunType
 import com.robinworld.runtracker.data.prefs.CueTriggerMode
 import com.robinworld.runtracker.data.prefs.DistanceUnit
 import com.robinworld.runtracker.data.prefs.UserSettings
+import com.robinworld.runtracker.data.prefs.VoiceGender
+import com.robinworld.runtracker.data.prefs.VoiceTone
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -134,6 +136,8 @@ class BackupCodecTest {
             cueSpeakElevationGain = true,
             cueSpeakRunEvents = false,
             cueSpeechRate = 1.25f,
+            cueVoiceGender = VoiceGender.FEMALE,
+            cueVoiceTone = VoiceTone.CRISP,
         ),
     )
 
@@ -292,6 +296,8 @@ class BackupCodecTest {
               "userSettings": {
                 "distance_unit": "PARSEC",
                 "cue_trigger_mode": "TELEPATHY",
+                "cue_voice_gender": "CYBORG",
+                "cue_voice_tone": "MONOTONE",
                 "threshold_pace_sec_per_km": -50.0,
                 "cue_speech_rate": 5.0
               }
@@ -322,6 +328,8 @@ class BackupCodecTest {
         // Corrupted settings sanitized via UserSettingsMapper
         assertEquals(DistanceUnit.KM, payload.userSettings.distanceUnit)
         assertEquals(CueTriggerMode.DISTANCE, payload.userSettings.cueTriggerMode)
+        assertEquals(VoiceGender.DEFAULT, payload.userSettings.cueVoiceGender)
+        assertEquals(VoiceTone.NEUTRAL, payload.userSettings.cueVoiceTone)
         assertEquals(UserSettings.DEFAULT_THRESHOLD_PACE_SEC_PER_KM, payload.userSettings.thresholdPaceSecPerKm, 0.01)
         assertEquals(1.5f, payload.userSettings.cueSpeechRate, 0.001f)
     }
@@ -552,5 +560,16 @@ class BackupCodecTest {
         assertEquals(null, oorRun.weatherHumidityPct)
         assertEquals(0.0, oorRun.weatherWindDirectionDeg!!, 0.0)
         assertEquals(null, oorRun.weatherCode)
+
+        // Legacy v1 userSettings without voice gender/tone keys decode cleanly to DEFAULT/NEUTRAL
+        val legacySettings = (legacyDecoded as BackupParseResult.Success).payload.userSettings
+        assertEquals(VoiceGender.DEFAULT, legacySettings.cueVoiceGender)
+        assertEquals(VoiceTone.NEUTRAL, legacySettings.cueVoiceTone)
+
+        // Wrong type on cue_voice_gender / cue_voice_tone fails closed
+        val badGenderType = legacyJson.replace(""""userSettings": {}""", """"userSettings": {"cue_voice_gender": 123}""")
+        assertTrue(BackupCodec.decode(badGenderType) is BackupParseResult.Error)
+        val badToneType = legacyJson.replace(""""userSettings": {}""", """"userSettings": {"cue_voice_tone": true}""")
+        assertTrue(BackupCodec.decode(badToneType) is BackupParseResult.Error)
     }
 }
