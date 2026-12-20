@@ -8,6 +8,13 @@ BRANCH="${RUNTRACKER_BRANCH-main}"
 LOCK_DIR="${RUNTRACKER_LOCK_DIR-/tmp/runtracker-autodeploy-$(id -u).lock}"
 STALE_LOCK_SECONDS="${RUNTRACKER_STALE_LOCK_SECONDS:-300}"
 STATE_FILE_OVERRIDE="${RUNTRACKER_STATE_FILE:-}"
+APK_RELEASE_BASE_URL="${RUNTRACKER_APK_RELEASE_BASE_URL-https://github.com/sweetestsj/runtracker/releases/download/latest}"
+APK_STATE_FILE_OVERRIDE="${RUNTRACKER_APK_STATE_FILE:-}"
+
+# Strip trailing slashes from release base URL (safe on Bash 3.2+).
+while [ -n "$APK_RELEASE_BASE_URL" ] && [ "${APK_RELEASE_BASE_URL%/}" != "$APK_RELEASE_BASE_URL" ]; do
+    APK_RELEASE_BASE_URL="${APK_RELEASE_BASE_URL%/}"
+done
 
 log_utc() {
     printf '[%s] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$1"
@@ -91,6 +98,22 @@ else
     STATE_FILE=""
 fi
 
+if [ -n "$APK_STATE_FILE_OVERRIDE" ]; then
+    if ! APK_STATE_FILE="$(resolve_abs_path "$APK_STATE_FILE_OVERRIDE")" || [ "$APK_STATE_FILE" = "/" ]; then
+        log_utc "Invalid RUNTRACKER_APK_STATE_FILE: $APK_STATE_FILE_OVERRIDE" >&2
+        exit 1
+    fi
+else
+    APK_STATE_FILE=""
+fi
+
+if [ -n "$APK_RELEASE_BASE_URL" ]; then
+    if [[ ! "$APK_RELEASE_BASE_URL" =~ ^https?://[^/[:space:]]+ ]] || [[ "$APK_RELEASE_BASE_URL" =~ [[:space:]] ]]; then
+        log_utc "Invalid RUNTRACKER_APK_RELEASE_BASE_URL: $APK_RELEASE_BASE_URL" >&2
+        exit 1
+    fi
+fi
+
 # Exit gracefully if repo directory doesn't exist or isn't a git checkout.
 if [ ! -d "$REPO_DIR" ]; then
     exit 0
@@ -108,17 +131,23 @@ if ! docker info >/dev/null 2>&1; then
     exit 0
 fi
 
+GIT_DIR_PATH="$(git -C "$REPO_DIR" rev-parse --git-dir)"
+case "$GIT_DIR_PATH" in
+    /*) GIT_DIR_ABS="$GIT_DIR_PATH" ;;
+    *) GIT_DIR_ABS="${REPO_DIR}/${GIT_DIR_PATH}" ;;
+esac
+
 if [ -z "$STATE_FILE" ]; then
-    GIT_DIR_PATH="$(git -C "$REPO_DIR" rev-parse --git-dir)"
-    case "$GIT_DIR_PATH" in
-        /*) STATE_FILE="${GIT_DIR_PATH}/runtracker-autodeploy-sha" ;;
-        *) STATE_FILE="${REPO_DIR}/${GIT_DIR_PATH}/runtracker-autodeploy-sha" ;;
-    esac
+    STATE_FILE="${GIT_DIR_ABS}/runtracker-autodeploy-sha"
+fi
+if [ -z "$APK_STATE_FILE" ]; then
+    APK_STATE_FILE="${GIT_DIR_ABS}/runtracker-apk-sha"
 fi
 
 RECLAIM_LOCK="${LOCK_DIR}.reclaim"
 LOCK_ACQUIRED=0
 RECLAIM_LOCK_ACQUIRED=0
+ACTIVE_TMP_FILE=""
 
 release_dir_lock() {
     local target="$1"
@@ -131,6 +160,10 @@ release_dir_lock() {
 }
 
 cleanup() {
+    if [ -n "$ACTIVE_TMP_FILE" ]; then
+        rm -f -- "$ACTIVE_TMP_FILE" 2>/dev/null || true
+        ACTIVE_TMP_FILE=""
+    fi
     if [ "$RECLAIM_LOCK_ACQUIRED" -eq 1 ]; then
         release_dir_lock "$RECLAIM_LOCK"
         RECLAIM_LOCK_ACQUIRED=0
@@ -281,14 +314,140 @@ acquire_lock() {
     return 1
 }
 
+write_file_atomic() {
+    local target_file="$1"
+    local value="$2"
+    local target_dir target_base tmp_file
+    target_dir="$(dirname -- "$target_file")"
+    target_base="$(basename -- "$target_file")"
+    if [ -d "$target_file" ]; then
+        return 1
+    fi
+    if ! mkdir -p -- "$target_dir"; then
+        return 1
+    fi
+    if ! tmp_file="$(mktemp "${target_dir}/.${target_base}.XXXXXX")"; then
+        return 1
+    fi
+    ACTIVE_TMP_FILE="$tmp_file"
+    if ! printf '%s\n' "$value" > "$tmp_file" || ! chmod 0644 "$tmp_file" || ! mv -f -- "$tmp_file" "$target_file"; then
+        rm -f -- "$tmp_file" 2>/dev/null || true
+        ACTIVE_TMP_FILE=""
+        return 1
+    fi
+    ACTIVE_TMP_FILE=""
+    return 0
+}
+
 write_state_sha() {
-    local value="$1"
-    local state_dir tmp_state
-    state_dir="$(dirname -- "$STATE_FILE")"
-    mkdir -p -- "$state_dir"
-    tmp_state="$(mktemp "${state_dir}/.runtracker-autodeploy-sha.XXXXXX")"
-    printf '%s\n' "$value" > "$tmp_state"
-    mv -f -- "$tmp_state" "$STATE_FILE"
+    write_file_atomic "$STATE_FILE" "$1"
+}
+
+write_apk_state_sha() {
+    write_file_atomic "$APK_STATE_FILE" "$1"
+}
+
+download_release_asset() {
+    local url="$1"
+    local dest_path="$2"
+    local dest_dir dest_base tmp_path
+    dest_dir="$(dirname -- "$dest_path")"
+    dest_base="$(basename -- "$dest_path")"
+    if [ -d "$dest_path" ]; then
+        return 1
+    fi
+    if ! mkdir -p -- "$dest_dir"; then
+        return 1
+    fi
+    if ! tmp_path="$(mktemp "${dest_dir}/.${dest_base}.XXXXXX")"; then
+        return 1
+    fi
+    ACTIVE_TMP_FILE="$tmp_path"
+    if ! curl -fsSL --proto '=http,https' --proto-redir '=http,https' --connect-timeout 10 --max-time 120 -o "$tmp_path" -- "$url" 2>/dev/null \
+        || [ ! -s "$tmp_path" ] \
+        || ! chmod 0644 "$tmp_path" \
+        || ! mv -f -- "$tmp_path" "$dest_path"; then
+        rm -f -- "$tmp_path" 2>/dev/null || true
+        ACTIVE_TMP_FILE=""
+        return 1
+    fi
+    ACTIVE_TMP_FILE=""
+    return 0
+}
+
+sync_release_apks() {
+    if [ -z "$APK_RELEASE_BASE_URL" ]; then
+        return 0
+    fi
+    if ! command -v curl >/dev/null 2>&1; then
+        return 0
+    fi
+
+    local local_full_sha debug_apk release_apk last_apk_sha apk_missing need_sync
+    if ! local_full_sha="$(git rev-parse --verify "HEAD^{commit}" 2>/dev/null | LC_ALL=C tr '[:upper:]' '[:lower:]')" || [ -z "$local_full_sha" ]; then
+        return 0
+    fi
+    debug_apk="${REPO_DIR}/app/build/outputs/apk/debug/app-debug.apk"
+    release_apk="${REPO_DIR}/app/build/outputs/apk/release/app-release-unsigned.apk"
+
+    apk_missing=0
+    need_sync=0
+    if [ ! -s "$debug_apk" ]; then
+        apk_missing=1
+        need_sync=1
+    else
+        last_apk_sha=""
+        if [ -f "$APK_STATE_FILE" ]; then
+            last_apk_sha="$(cat -- "$APK_STATE_FILE" 2>/dev/null | LC_ALL=C tr -d '\r' | LC_ALL=C sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | LC_ALL=C tr '[:upper:]' '[:lower:]' || true)"
+        fi
+        if [[ "$last_apk_sha" =~ ^[0-9a-f]{7,40}$ ]]; then
+            case "$local_full_sha" in
+                "${last_apk_sha}"*) need_sync=0 ;;
+                *) need_sync=1 ;;
+            esac
+        else
+            need_sync=1
+        fi
+    fi
+
+    if [ "$need_sync" -eq 0 ]; then
+        return 0
+    fi
+
+    local remote_sha_raw remote_sha remote_sha_lower remote_matches_head
+    if ! remote_sha_raw="$(curl -fsSL --proto '=http,https' --proto-redir '=http,https' --connect-timeout 10 --max-time 15 -- "${APK_RELEASE_BASE_URL}/apk-sha.txt" 2>/dev/null)"; then
+        return 0
+    fi
+    remote_sha="$(printf '%s' "$remote_sha_raw" | LC_ALL=C tr -d '\r' | LC_ALL=C sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    if [[ ! "$remote_sha" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+        return 0
+    fi
+    remote_sha_lower="$(printf '%s' "$remote_sha" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+
+    remote_matches_head=0
+    case "$local_full_sha" in
+        "${remote_sha_lower}"*) remote_matches_head=1 ;;
+    esac
+
+    # Wait for CI to publish APKs matching HEAD when a local debug APK already exists.
+    if [ "$remote_matches_head" -eq 0 ] && [ "$apk_missing" -eq 0 ]; then
+        return 0
+    fi
+
+    if ! download_release_asset "${APK_RELEASE_BASE_URL}/app-debug.apk" "$debug_apk"; then
+        log_utc "Failed to download app-debug.apk from release (sha=${remote_sha_lower}); will retry"
+        return 0
+    fi
+
+    # Release APK is best-effort alongside the required debug APK.
+    download_release_asset "${APK_RELEASE_BASE_URL}/app-release-unsigned.apk" "$release_apk" || true
+
+    if ! write_apk_state_sha "$remote_sha_lower"; then
+        log_utc "Failed to persist APK state (sha=${remote_sha_lower}); will retry"
+        return 0
+    fi
+    log_utc "Synced APKs from release (sha=${remote_sha_lower})"
+    return 0
 }
 
 if ! acquire_lock; then
@@ -308,17 +467,19 @@ if [ -f "$STATE_FILE" ]; then
     LAST_DEPLOYED_SHA="$(cat -- "$STATE_FILE" 2>/dev/null || true)"
 fi
 
+NEED_DEPLOY=1
 if [ "$LOCAL_SHA" = "$REMOTE_SHA" ]; then
     # On initial run without a state file, avoid needlessly recreating a running container.
     if [ "$HAS_STATE" -eq 0 ] || [ "$LAST_DEPLOYED_SHA" = "$REMOTE_SHA" ]; then
-        exit 0
+        NEED_DEPLOY=0
+    else
+        REMOTE_SHORT="$(git rev-parse --short "$REMOTE_SHA")"
+        LAST_SHORT="none"
+        if [ -n "$LAST_DEPLOYED_SHA" ]; then
+            LAST_SHORT="${LAST_DEPLOYED_SHA:0:7}"
+        fi
+        log_utc "Retrying $BRANCH deploy: ${REMOTE_SHORT} (last deployed: ${LAST_SHORT})"
     fi
-    REMOTE_SHORT="$(git rev-parse --short "$REMOTE_SHA")"
-    LAST_SHORT="none"
-    if [ -n "$LAST_DEPLOYED_SHA" ]; then
-        LAST_SHORT="${LAST_DEPLOYED_SHA:0:7}"
-    fi
-    log_utc "Retrying $BRANCH deploy: ${REMOTE_SHORT} (last deployed: ${LAST_SHORT})"
 else
     LOCAL_SHORT="$(git rev-parse --short "$LOCAL_SHA")"
     REMOTE_SHORT="$(git rev-parse --short "$REMOTE_SHA")"
@@ -332,10 +493,14 @@ else
     fi
 fi
 
-BUILD_SHA="$(git rev-parse --short HEAD)"
-DEPLOYED_SHA="$(git rev-parse --verify "HEAD^{commit}")"
-export BUILD_SHA
-docker compose up -d --build --force-recreate
+if [ "$NEED_DEPLOY" -eq 1 ]; then
+    BUILD_SHA="$(git rev-parse --short HEAD)"
+    DEPLOYED_SHA="$(git rev-parse --verify "HEAD^{commit}")"
+    export BUILD_SHA
+    docker compose up -d --build --force-recreate
 
-write_state_sha "$DEPLOYED_SHA"
-log_utc "Deployed BUILD_SHA=${BUILD_SHA}"
+    write_state_sha "$DEPLOYED_SHA"
+    log_utc "Deployed BUILD_SHA=${BUILD_SHA}"
+fi
+
+sync_release_apks || true

@@ -36,33 +36,33 @@ Requires JDK 21, Android SDK 35 (`platforms;android-35`, `build-tools;35.0.0`, p
 node --test web/test/*.test.mjs
 ```
 
-## Docker Compose Runner & Companion Web Portal (Mac mini + Tailscale Funnel)
+## Companion Web Portal & APK Hub (Mac mini + Tailscale Funnel)
 
-Run unit tests and build Android APKs inside a reproducible `linux/amd64` JDK 21 + Android SDK 35 container (`runtracker-android-sdk:latest` with `build-tools;34.0.0` + `build-tools;35.0.0` and persistent `gradle-cache` volume—pinned to `linux/amd64` so AGP 8.7.3's `x86_64`-only `aapt2` works on Apple Silicon hosts), then serve the native multi-arch Companion Web Portal & APK Hub behind Tailscale Funnel at `/runtracker`:
+GitHub Actions (`.github/workflows/ci.yml`) automatically runs tests, builds both `app-debug.apk` and `app-release-unsigned.apk`, and publishes them with `apk-sha.txt` to the rolling `latest` GitHub Release on every push to `main`. Mac mini hosts do **not** need local Android SDK Docker builds (avoiding Colima `linux/amd64` `aapt2` issues): just run the native multi-arch Companion Web Portal behind Tailscale Funnel at `/runtracker`, and `scripts/mac-auto-deploy.sh` automatically downloads new APKs into `./app/build/outputs/apk/` (which `web` mounts read-only at `/apks:ro`):
 
 ```bash
 cd ~/projects
 git clone https://github.com/sweetestsj/runtracker.git
 cd runtracker
-docker compose run --rm build-debug
-docker compose up -d --build
+docker compose up -d --build web
 tailscale funnel --bg --set-path=/runtracker http://127.0.0.1:4475
 tailscale funnel status
 ```
 
 Default host/container port `4475` is derived deterministically from the project name (`4000 + (sha256("runtracker")[0..1] % 3000) = 4475`) to avoid local port collisions without requiring a `.env` file (still overridable via `RUNTRACKER_PORT`).
 
-Additional Docker Compose commands:
+Optional local Docker Android SDK commands (for `linux/amd64` or BuildKit hosts that want to run Gradle inside Docker):
 
 ```bash
 docker compose run --rm test
+docker compose run --rm build-debug
 docker compose run --rm build-release
 docker compose run --rm check
 ```
 
-### Mac mini Auto-Deploy (`launchd`)
+### Mac mini Auto-Deploy & APK Auto-Sync (`launchd`)
 
-Keep the Companion Web Portal automatically synced with `origin/main` every 60 seconds using the idempotent macOS LaunchAgent (`com.runtracker.autodeploy`):
+Keep both the Companion Web Portal and the served APKs automatically synced with `origin/main` every 60 seconds using the idempotent macOS LaunchAgent (`com.runtracker.autodeploy`):
 
 ```bash
 # Install & start (1-line command from ~/projects/runtracker)
@@ -73,6 +73,7 @@ Keep the Companion Web Portal automatically synced with `origin/main` every 60 s
 ```
 
 - `scripts/mac-auto-deploy.sh` runs with a `launchd`-safe `PATH`, exits `0` silently when the repo directory or `docker info` isn't ready (e.g., right after reboot before Colima starts), guards against overlapping runs with an atomic lock directory (reclaiming stale dead-PID locks), fetches `origin/main`, fast-forward pulls only when `HEAD != origin/main`, and runs `BUILD_SHA=<short-sha> docker compose up -d --build --force-recreate` with timestamped SHA logs.
+- On every tick (even when `HEAD == origin/main`, since CI publishes APKs ~2–3 minutes after `main` updates), it checks `${RUNTRACKER_APK_RELEASE_BASE_URL}/apk-sha.txt` (default `https://github.com/sweetestsj/runtracker/releases/download/latest`; set to `""` to disable) whenever `app-debug.apk` is missing or the recorded SHA in `.git/runtracker-apk-sha` doesn't match `HEAD`. Once published (or immediately to bootstrap when no local APK exists), it atomically downloads `app-debug.apk` (and best-effort `app-release-unsigned.apk`) with mode `0644` into `app/build/outputs/apk/` for zero-downtime serving, retrying silently on `404` or transient errors.
 - Logs: `~/Library/Logs/runtracker-autodeploy.log`
 - Plist: `~/Library/LaunchAgents/com.runtracker.autodeploy.plist` (`RunAtLoad=true`, `StartInterval=60`)
 - Live deploy verification: `GET /runtracker/healthz` (and `GET /healthz`) returns `{ "status": "ok", "basePath": "/runtracker", "buildSha": "<short-sha>" }` (`dev` when `BUILD_SHA` is unset).
