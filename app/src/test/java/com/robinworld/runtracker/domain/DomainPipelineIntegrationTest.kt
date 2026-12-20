@@ -177,12 +177,12 @@ class DomainPipelineIntegrationTest {
         // 3. Audio cues: Start + 1km + 2km + Pause + Resume + 3km + 4km + 5km + Finish = 9 spoken phrases
         assertEquals(9, spokenCues.size)
         assertEquals("Run started.", spokenCues[0])
-        assertTrue(spokenCues[1].contains("Distance 1 kilometer."))
-        assertTrue(spokenCues[2].contains("Distance 2 kilometers."))
+        assertTrue("Expected ~1km cue, got: ${spokenCues[1]}", spokenCues[1].contains("kilometer") && spokenCues[1].contains("in."))
+        assertTrue("Expected ~2km cue, got: ${spokenCues[2]}", spokenCues[2].contains("2") && spokenCues[2].contains("kilometers in."))
         assertEquals("Run paused.", spokenCues[3])
         assertEquals("Run resumed.", spokenCues[4])
-        assertTrue(spokenCues[5].contains("Distance 3 kilometers."))
-        assertTrue(spokenCues[7].contains("Distance 5 kilometers."))
+        assertTrue("Expected ~3km cue, got: ${spokenCues[5]}", spokenCues[5].contains("3") && spokenCues[5].contains("kilometers in."))
+        assertTrue("Expected ~5km cue, got: ${spokenCues[7]}", spokenCues[7].contains("5") && spokenCues[7].contains("kilometers in."))
         assertEquals("Run completed.", spokenCues[8])
 
         // 4. Splits (5 full KM splits + 1 partial 400m split = 6 splits)

@@ -9,9 +9,14 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.robinworld.runtracker.data.prefs.UserSettings
 import com.robinworld.runtracker.data.prefs.UserSettingsMapper
+import com.robinworld.runtracker.data.prefs.VoiceGender
+import com.robinworld.runtracker.data.prefs.VoiceTone
 import com.robinworld.runtracker.domain.audio.CueAnnouncement
 import com.robinworld.runtracker.domain.audio.CuePhraseFormatter
+import com.robinworld.runtracker.domain.audio.CueSpeechSegment
 import com.robinworld.runtracker.domain.audio.RunEventType
+import com.robinworld.runtracker.domain.audio.TtsVoiceDescriptor
+import com.robinworld.runtracker.domain.audio.VoiceProfileSelector
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.Locale
 import javax.inject.Inject
@@ -29,8 +34,28 @@ interface UtteranceListener {
 interface TtsEngine {
     fun setOnUtteranceCompletedListener(listener: UtteranceListener)
     fun setSpeechRate(rate: Float)
+    fun setPitch(pitch: Float) = Unit
+    fun applyVoiceProfile(
+        gender: VoiceGender,
+        tone: VoiceTone,
+        baseSpeechRate: Float,
+    ) {
+        val profile = VoiceProfileSelector.resolve(
+            availableVoices = emptyList(),
+            gender = gender,
+            tone = tone,
+            baseSpeechRate = baseSpeechRate,
+        )
+        setPitch(profile.pitch)
+        setSpeechRate(profile.speechRate)
+    }
     fun setLanguage(locale: Locale): Boolean
     fun speak(text: String, utteranceId: String): Boolean
+    fun speakSegments(segments: List<CueSpeechSegment>, utteranceId: String): Boolean {
+        val combined = segments.map { it.text }.filter { it.isNotBlank() }.joinToString(" ")
+        if (combined.isBlank()) return false
+        return speak(combined, utteranceId)
+    }
     fun stop()
     fun shutdown()
 }
@@ -53,20 +78,41 @@ class AndroidTtsEngine @Inject constructor(
     private var isShutdown = false
     private var listener: UtteranceListener? = null
     private var speechRate: Float = UserSettings.DEFAULT_CUE_SPEECH_RATE
+    private var voiceGender: VoiceGender = VoiceGender.DEFAULT
+    private var voiceTone: VoiceTone = VoiceTone.NEUTRAL
+    private var explicitPitch: Float? = null
     private var preferredLocale: Locale = Locale.US
 
-    private var pendingText: String? = null
+    private var pendingGen: Long = 0L
+    private var pendingSegments: List<CueSpeechSegment>? = null
     private var pendingUtteranceId: String? = null
 
     private fun configureTtsInstance(instance: TextToSpeech) {
+        val locale: Locale
+        val gender: VoiceGender
+        val tone: VoiceTone
+        val baseRate: Float
+        val pitchOverride: Float?
+        synchronized(lock) {
+            locale = preferredLocale
+            gender = voiceGender
+            tone = voiceTone
+            baseRate = speechRate
+            pitchOverride = explicitPitch
+        }
         instance.setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build(),
         )
-        instance.setLanguage(preferredLocale)
-        instance.setSpeechRate(speechRate)
+        instance.setLanguage(locale)
+        if (pitchOverride != null) {
+            runCatching { instance.setPitch(pitchOverride) }
+            runCatching { instance.setSpeechRate(baseRate) }
+        } else {
+            applyVoiceProfileInternal(instance, gender, tone, baseRate)
+        }
     }
 
     private fun ensureTts(): TextToSpeech? {
@@ -78,14 +124,16 @@ class AndroidTtsEngine @Inject constructor(
             var syncInitStatus: Int? = null
             val created = runCatching {
                 TextToSpeech(appContext) { status ->
-                    val toSpeakText: String?
+                    val toSpeakSegments: List<CueSpeechSegment>?
                     val toSpeakId: String?
+                    val capturedPendingGen: Long
                     val activeListener: UtteranceListener?
                     val instance: TextToSpeech?
                     var failedAsyncInstance: TextToSpeech? = null
                     synchronized(lock) {
                         if (isShutdown) {
-                            pendingText = null
+                            pendingGen += 1L
+                            pendingSegments = null
                             pendingUtteranceId = null
                             return@TextToSpeech
                         }
@@ -99,19 +147,21 @@ class AndroidTtsEngine @Inject constructor(
                         if (status == TextToSpeech.SUCCESS) {
                             isInitialized = true
                             hasInitFailed = false
-                            configureTtsInstance(current)
-                            toSpeakText = pendingText
+                            capturedPendingGen = pendingGen
+                            toSpeakSegments = pendingSegments
                             toSpeakId = pendingUtteranceId
-                            pendingText = null
+                            pendingSegments = null
                             pendingUtteranceId = null
                         } else {
                             isInitialized = false
                             hasInitFailed = true
                             failedAsyncInstance = current
                             tts = null
-                            toSpeakText = null
+                            pendingGen += 1L
+                            capturedPendingGen = pendingGen
+                            toSpeakSegments = null
                             toSpeakId = pendingUtteranceId
-                            pendingText = null
+                            pendingSegments = null
                             pendingUtteranceId = null
                         }
                     }
@@ -121,10 +171,21 @@ class AndroidTtsEngine @Inject constructor(
                         if (toSpeakId != null) {
                             activeListener?.onError(toSpeakId)
                         }
-                    } else if (status == TextToSpeech.SUCCESS && toSpeakText != null && toSpeakId != null && instance != null) {
-                        val result = speakInternal(instance, toSpeakText, toSpeakId)
-                        if (!result) {
-                            activeListener?.onError(toSpeakId)
+                    } else if (status == TextToSpeech.SUCCESS && instance != null) {
+                        configureTtsInstance(instance)
+                        if (toSpeakSegments != null && toSpeakId != null) {
+                            val stillValid = synchronized(lock) {
+                                pendingGen == capturedPendingGen &&
+                                    !isShutdown &&
+                                    !hasInitFailed &&
+                                    tts === instance
+                            }
+                            if (stillValid) {
+                                val result = speakSegmentsInternal(instance, toSpeakSegments, toSpeakId)
+                                if (!result) {
+                                    activeListener?.onError(toSpeakId)
+                                }
+                            }
                         }
                     }
                 }
@@ -133,7 +194,8 @@ class AndroidTtsEngine @Inject constructor(
             if (created == null) {
                 hasInitFailed = true
                 isInitialized = false
-                pendingText = null
+                pendingGen += 1L
+                pendingSegments = null
                 pendingUtteranceId = null
                 return null
             }
@@ -181,7 +243,6 @@ class AndroidTtsEngine @Inject constructor(
                 TextToSpeech.SUCCESS -> {
                     isInitialized = true
                     hasInitFailed = false
-                    configureTtsInstance(created)
                     tts = created
                     created
                 }
@@ -189,7 +250,8 @@ class AndroidTtsEngine @Inject constructor(
                     isInitialized = false
                     hasInitFailed = true
                     tts = null
-                    pendingText = null
+                    pendingGen += 1L
+                    pendingSegments = null
                     pendingUtteranceId = null
                     failedInstanceToClose = created
                     null
@@ -199,6 +261,9 @@ class AndroidTtsEngine @Inject constructor(
         if (failedInstanceToClose != null) {
             runCatching { failedInstanceToClose?.stop() }
             runCatching { failedInstanceToClose?.shutdown() }
+        } else if (createdOrExisting != null && synchronized(lock) { isInitialized }) {
+            // Configure outside lock when onInit fired synchronously
+            configureTtsInstance(createdOrExisting)
         }
         return createdOrExisting
     }
@@ -215,7 +280,34 @@ class AndroidTtsEngine @Inject constructor(
             speechRate = clean
             if (isInitialized) tts else null
         }
-        instance?.setSpeechRate(clean)
+        instance?.let { runCatching { it.setSpeechRate(clean) } }
+    }
+
+    override fun setPitch(pitch: Float) {
+        val clean = VoiceProfileSelector.sanitizePitch(pitch)
+        val instance = synchronized(lock) {
+            explicitPitch = clean
+            if (isInitialized) tts else null
+        }
+        instance?.let { runCatching { it.setPitch(clean) } }
+    }
+
+    override fun applyVoiceProfile(
+        gender: VoiceGender,
+        tone: VoiceTone,
+        baseSpeechRate: Float,
+    ) {
+        val cleanBaseRate = UserSettingsMapper.sanitizeCueSpeechRate(baseSpeechRate)
+        val instance = synchronized(lock) {
+            voiceGender = gender
+            voiceTone = tone
+            speechRate = cleanBaseRate
+            explicitPitch = null
+            if (isInitialized) tts else null
+        }
+        if (instance != null) {
+            applyVoiceProfileInternal(instance, gender, tone, cleanBaseRate)
+        }
     }
 
     override fun setLanguage(locale: Locale): Boolean {
@@ -228,11 +320,19 @@ class AndroidTtsEngine @Inject constructor(
     }
 
     override fun speak(text: String, utteranceId: String): Boolean {
+        if (text.isBlank()) return false
+        return speakSegments(listOf(CueSpeechSegment(text = text)), utteranceId)
+    }
+
+    override fun speakSegments(segments: List<CueSpeechSegment>, utteranceId: String): Boolean {
+        val validSegments = segments.filter { it.text.isNotBlank() }
+        if (validSegments.isEmpty()) return false
         val instance = ensureTts() ?: return false
         val ready = synchronized(lock) {
             if (isShutdown || hasInitFailed || tts !== instance) return false
+            pendingGen += 1L
             if (!isInitialized) {
-                pendingText = text
+                pendingSegments = validSegments
                 pendingUtteranceId = utteranceId
                 false
             } else {
@@ -243,40 +343,114 @@ class AndroidTtsEngine @Inject constructor(
             // Queued until onInit completes
             return true
         }
-        return speakInternal(instance, text, utteranceId)
+        return speakSegmentsInternal(instance, validSegments, utteranceId)
     }
 
     override fun stop() {
         val instance = synchronized(lock) {
-            pendingText = null
+            pendingGen += 1L
+            pendingSegments = null
             pendingUtteranceId = null
             tts
         }
-        instance?.stop()
+        instance?.let { runCatching { it.stop() } }
     }
 
     override fun shutdown() {
         val instance = synchronized(lock) {
             isShutdown = true
             isInitialized = false
-            pendingText = null
+            pendingGen += 1L
+            pendingSegments = null
             pendingUtteranceId = null
             val current = tts
             tts = null
             current
         }
-        instance?.stop()
-        instance?.shutdown()
+        instance?.let { runCatching { it.stop() } }
+        instance?.let { runCatching { it.shutdown() } }
     }
 
-    private fun speakInternal(
+    private fun applyVoiceProfileInternal(
         instance: TextToSpeech,
-        text: String,
+        gender: VoiceGender,
+        tone: VoiceTone,
+        baseSpeechRate: Float,
+    ) {
+        val availableVoices = runCatching { instance.voices }.getOrNull().orEmpty()
+        val descriptors = availableVoices.mapNotNull { voice ->
+            val name = runCatching { voice.name }.getOrNull()?.takeIf { it.isNotBlank() }
+                ?: return@mapNotNull null
+            val tag = runCatching { voice.locale?.toLanguageTag() }.getOrNull().orEmpty()
+            val network = runCatching { voice.isNetworkConnectionRequired }.getOrDefault(true)
+            val quality = runCatching { voice.quality }.getOrDefault(300)
+            TtsVoiceDescriptor(
+                name = name,
+                languageTag = tag,
+                isNetworkConnectionRequired = network,
+                quality = quality,
+            )
+        }
+        val profile = VoiceProfileSelector.resolve(
+            availableVoices = descriptors,
+            gender = gender,
+            tone = tone,
+            baseSpeechRate = baseSpeechRate,
+        )
+        runCatching {
+            val targetVoice = if (profile.selectedVoiceName != null) {
+                availableVoices.firstOrNull {
+                    runCatching { it.name }.getOrNull() == profile.selectedVoiceName
+                }
+            } else {
+                instance.defaultVoice
+            }
+            if (targetVoice != null) {
+                instance.voice = targetVoice
+            }
+        }
+        runCatching { instance.setPitch(profile.pitch) }
+        runCatching { instance.setSpeechRate(profile.speechRate) }
+    }
+
+    internal fun speakSegmentsInternal(
+        instance: TextToSpeech,
+        segments: List<CueSpeechSegment>,
         utteranceId: String,
+        speakCall: (TextToSpeech, String, Int, Bundle, String) -> Int = { tts, text, mode, params, id ->
+            tts.speak(text, mode, params, id)
+        },
+        stopCall: (TextToSpeech) -> Unit = { tts -> tts.stop() },
     ): Boolean {
-        val params = Bundle()
-        val status = instance.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
-        return status == TextToSpeech.SUCCESS
+        val validSegments = segments.filter { it.text.isNotBlank() }
+        if (validSegments.isEmpty()) return false
+        for (i in validSegments.indices) {
+            val segment = validSegments[i]
+            val isFirst = i == 0
+            val isLast = i == validSegments.lastIndex
+            val queueMode = if (isFirst) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            // Assign the real utteranceId to the FINAL segment so audio focus stays ducked across pauses.
+            val segId = if (isLast) utteranceId else "${utteranceId}_seg_$i"
+            val status = runCatching {
+                speakCall(instance, segment.text, queueMode, Bundle(), segId)
+            }.getOrElse { TextToSpeech.ERROR }
+            if (status != TextToSpeech.SUCCESS) {
+                if (!isFirst) {
+                    runCatching { stopCall(instance) }
+                }
+                return false
+            }
+            if (!isLast && segment.pauseAfterMs > 0L) {
+                runCatching {
+                    instance.playSilentUtterance(
+                        segment.pauseAfterMs,
+                        TextToSpeech.QUEUE_ADD,
+                        "${utteranceId}_pause_$i",
+                    )
+                }
+            }
+        }
+        return true
     }
 }
 
@@ -325,9 +499,9 @@ class AndroidAudioFocusController @Inject constructor(
 }
 
 /**
- * Coordinates Android TTS playback with transient audio focus ducking and monotonic
- * utterance generation guards so stale completion callbacks never abandon focus for
- * a newer active utterance.
+ * Coordinates Android TTS playback with transient audio focus ducking, multi-segment pauses,
+ * voice gender/tone profiles, and monotonic utterance generation guards so stale completion
+ * callbacks never abandon focus for a newer active utterance.
  */
 @Singleton
 class VoiceCueSpeaker @Inject constructor(
@@ -349,11 +523,11 @@ class VoiceCueSpeaker @Inject constructor(
                 override fun onStart(utteranceId: String) = Unit
 
                 override fun onDone(utteranceId: String) {
-                    handleUtteranceTerminal(utteranceId)
+                    handleUtteranceDone(utteranceId)
                 }
 
                 override fun onError(utteranceId: String) {
-                    handleUtteranceTerminal(utteranceId)
+                    handleUtteranceError(utteranceId)
                 }
             },
         )
@@ -383,12 +557,30 @@ class VoiceCueSpeaker @Inject constructor(
     fun speak(
         text: String,
         speechRate: Float = UserSettings.DEFAULT_CUE_SPEECH_RATE,
+        voiceGender: VoiceGender = VoiceGender.DEFAULT,
+        voiceTone: VoiceTone = VoiceTone.NEUTRAL,
     ) {
         if (text.isBlank()) return
+        speakSegments(
+            segments = listOf(CueSpeechSegment(text = text)),
+            speechRate = speechRate,
+            voiceGender = voiceGender,
+            voiceTone = voiceTone,
+        )
+    }
+
+    fun speakSegments(
+        segments: List<CueSpeechSegment>,
+        speechRate: Float = UserSettings.DEFAULT_CUE_SPEECH_RATE,
+        voiceGender: VoiceGender = VoiceGender.DEFAULT,
+        voiceTone: VoiceTone = VoiceTone.NEUTRAL,
+    ): Boolean {
+        val validSegments = segments.filter { it.text.isNotBlank() }
+        if (validSegments.isEmpty()) return false
         val cleanRate = UserSettingsMapper.sanitizeCueSpeechRate(speechRate)
 
         synchronized(lock) {
-            if (isShutdown || _isMuted.value) return
+            if (isShutdown || _isMuted.value) return false
             utteranceGen += 1L
             val gen = utteranceGen
             val utteranceId = "$UTTERANCE_PREFIX$gen"
@@ -397,8 +589,19 @@ class VoiceCueSpeaker @Inject constructor(
                 hasAudioFocus = audioFocusController.requestTransientDuckFocus()
             }
 
-            ttsEngine.setSpeechRate(cleanRate)
-            val queued = ttsEngine.speak(text, utteranceId)
+            val queued = try {
+                ttsEngine.applyVoiceProfile(
+                    gender = voiceGender,
+                    tone = voiceTone,
+                    baseSpeechRate = cleanRate,
+                )
+                ttsEngine.speakSegments(validSegments, utteranceId)
+            } catch (_: Exception) {
+                if (utteranceGen == gen && activeUtteranceId == utteranceId) {
+                    runCatching { ttsEngine.stop() }
+                }
+                false
+            }
             if (!queued && utteranceGen == gen && activeUtteranceId == utteranceId) {
                 activeUtteranceId = null
                 if (hasAudioFocus) {
@@ -406,36 +609,56 @@ class VoiceCueSpeaker @Inject constructor(
                     audioFocusController.abandonFocus()
                 }
             }
+            return queued
         }
+    }
+
+    fun speakAnnouncement(
+        announcement: CueAnnouncement,
+        settings: UserSettings,
+    ): List<CueSpeechSegment> {
+        val clean = UserSettingsMapper.sanitize(settings)
+        val segments = CuePhraseFormatter.formatSegments(announcement, clean)
+        if (segments.isNotEmpty()) {
+            speakSegments(
+                segments = segments,
+                speechRate = clean.cueSpeechRate,
+                voiceGender = clean.cueVoiceGender,
+                voiceTone = clean.cueVoiceTone,
+            )
+        }
+        return segments
     }
 
     fun speakTestCue(settings: UserSettings): String {
         val clean = UserSettingsMapper.sanitize(settings)
-        val phrase = formatTestCuePhrase(clean)
-        speak(phrase, clean.cueSpeechRate)
-        return phrase
+        val segments = formatTestCueSegments(clean)
+        speakSegments(
+            segments = segments,
+            speechRate = clean.cueSpeechRate,
+            voiceGender = clean.cueVoiceGender,
+            voiceTone = clean.cueVoiceTone,
+        )
+        return segments.joinToString(" ") { it.text }
     }
 
     fun formatTestCuePhrase(settings: UserSettings): String {
+        return formatTestCueSegments(settings).joinToString(" ") { it.text }
+    }
+
+    fun formatTestCueSegments(settings: UserSettings): List<CueSpeechSegment> {
         val clean = UserSettingsMapper.sanitize(settings)
-        val sampleAnnouncement = CueAnnouncement(
-            triggerMode = clean.cueTriggerMode,
-            distanceMeters = 1_500.0,
-            durationMs = 452_000L,
-            intervalPaceSecPerKm = 298.0,
-            avgPaceSecPerKm = 301.0,
-            currentPaceSecPerKm = 295.0,
-            elevationGainMeters = 24.0,
-        )
-        val formatted = CuePhraseFormatter.format(sampleAnnouncement, clean)
-        if (formatted.isNotBlank()) return formatted
+        val sampleAnnouncement = sampleCueAnnouncement(clean)
+        val formatted = CuePhraseFormatter.formatSegments(sampleAnnouncement, clean)
+        if (formatted.isNotEmpty()) return formatted
         if (clean.cueSpeakRunEvents) {
-            return CuePhraseFormatter.formatRunEvent(
+            val event = CuePhraseFormatter.formatRunEvent(
                 event = RunEventType.START,
                 settings = clean.copy(audioCuesEnabled = true),
             )
+            if (event.isNotBlank()) return listOf(CueSpeechSegment(text = event))
         }
-        return "Audio cue preview."
+        return listOf(CueSpeechSegment(text = "Audio cue preview."))
     }
 
     fun shutdown() {
@@ -453,10 +676,10 @@ class VoiceCueSpeaker @Inject constructor(
         }
     }
 
-    private fun handleUtteranceTerminal(utteranceId: String) {
+    private fun handleUtteranceDone(utteranceId: String) {
         synchronized(lock) {
             if (utteranceId != activeUtteranceId) {
-                // Stale callback from superseded utterance; ignore safely
+                // Intermediate segment/pause completion or stale callback; keep focus held
                 return
             }
             activeUtteranceId = null
@@ -467,7 +690,37 @@ class VoiceCueSpeaker @Inject constructor(
         }
     }
 
+    private fun handleUtteranceError(utteranceId: String) {
+        synchronized(lock) {
+            val active = activeUtteranceId ?: return
+            val matchesActive = utteranceId == active ||
+                utteranceId.startsWith("${active}_seg_") ||
+                utteranceId.startsWith("${active}_pause_")
+            if (!matchesActive) {
+                // Stale error callback from superseded utterance; ignore safely
+                return
+            }
+            utteranceGen += 1L
+            activeUtteranceId = null
+            runCatching { ttsEngine.stop() }
+            if (hasAudioFocus) {
+                hasAudioFocus = false
+                audioFocusController.abandonFocus()
+            }
+        }
+    }
+
     companion object {
         private const val UTTERANCE_PREFIX = "cue_"
+
+        fun sampleCueAnnouncement(settings: UserSettings): CueAnnouncement = CueAnnouncement(
+            triggerMode = settings.cueTriggerMode,
+            distanceMeters = 250.0,
+            durationMs = 75_000L,
+            intervalPaceSecPerKm = 298.0,
+            avgPaceSecPerKm = 301.0,
+            currentPaceSecPerKm = 295.0,
+            elevationGainMeters = 24.0,
+        )
     }
 }

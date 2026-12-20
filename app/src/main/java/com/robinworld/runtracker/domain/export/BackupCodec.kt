@@ -7,6 +7,8 @@ import com.robinworld.runtracker.data.prefs.CueTriggerMode
 import com.robinworld.runtracker.data.prefs.DistanceUnit
 import com.robinworld.runtracker.data.prefs.UserSettings
 import com.robinworld.runtracker.data.prefs.UserSettingsMapper
+import com.robinworld.runtracker.data.prefs.VoiceGender
+import com.robinworld.runtracker.data.prefs.VoiceTone
 import com.robinworld.runtracker.domain.gps.GeoMath
 import com.robinworld.runtracker.domain.weather.WeatherSnapshot
 import com.robinworld.runtracker.domain.weather.WindEffectCalculator
@@ -364,6 +366,8 @@ object BackupCodec {
             UserSettingsMapper.KEY_CUE_SPEAK_ELEVATION_GAIN to JsonValue.Bool(settings.cueSpeakElevationGain),
             UserSettingsMapper.KEY_CUE_SPEAK_RUN_EVENTS to JsonValue.Bool(settings.cueSpeakRunEvents),
             UserSettingsMapper.KEY_CUE_SPEECH_RATE to PureJson.numFloat(settings.cueSpeechRate),
+            UserSettingsMapper.KEY_CUE_VOICE_GENDER to JsonValue.Str(settings.cueVoiceGender.name),
+            UserSettingsMapper.KEY_CUE_VOICE_TONE to JsonValue.Str(settings.cueVoiceTone.name),
         ),
     )
 
@@ -649,6 +653,14 @@ object BackupCodec {
                 UserSettingsMapper.KEY_CUE_TRIGGER_MODE -> {
                     val str = value.asOptionalStringOrNull() ?: if (value != JsonValue.Null) return null else null
                     rawMap[key] = CueTriggerMode.fromStorage(str).name
+                }
+                UserSettingsMapper.KEY_CUE_VOICE_GENDER -> {
+                    val str = value.asOptionalStringOrNull() ?: if (value != JsonValue.Null) return null else null
+                    rawMap[key] = VoiceGender.fromStorage(str).name
+                }
+                UserSettingsMapper.KEY_CUE_VOICE_TONE -> {
+                    val str = value.asOptionalStringOrNull() ?: if (value != JsonValue.Null) return null else null
+                    rawMap[key] = VoiceTone.fromStorage(str).name
                 }
                 UserSettingsMapper.KEY_THRESHOLD_PACE_SEC_PER_KM,
                 UserSettingsMapper.KEY_WEEKLY_DISTANCE_GOAL_METERS,

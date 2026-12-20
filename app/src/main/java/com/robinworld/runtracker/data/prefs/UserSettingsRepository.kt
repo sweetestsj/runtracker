@@ -141,6 +141,14 @@ class UserSettingsRepository @Inject constructor(
         dataStore.edit { it[KEY_CUE_SPEECH_RATE] = sanitized }
     }
 
+    suspend fun setCueVoiceGender(gender: VoiceGender) {
+        dataStore.edit { it[KEY_CUE_VOICE_GENDER] = gender.name }
+    }
+
+    suspend fun setCueVoiceTone(tone: VoiceTone) {
+        dataStore.edit { it[KEY_CUE_VOICE_TONE] = tone.name }
+    }
+
     suspend fun resetToDefaults() {
         dataStore.edit { preferences ->
             preferences.clear()
@@ -175,6 +183,8 @@ class UserSettingsRepository @Inject constructor(
         preferences[KEY_CUE_SPEAK_ELEVATION_GAIN] = settings.cueSpeakElevationGain
         preferences[KEY_CUE_SPEAK_RUN_EVENTS] = settings.cueSpeakRunEvents
         preferences[KEY_CUE_SPEECH_RATE] = settings.cueSpeechRate
+        preferences[KEY_CUE_VOICE_GENDER] = settings.cueVoiceGender.name
+        preferences[KEY_CUE_VOICE_TONE] = settings.cueVoiceTone.name
     }
 
     companion object {
@@ -211,5 +221,7 @@ class UserSettingsRepository @Inject constructor(
         val KEY_CUE_SPEAK_RUN_EVENTS =
             booleanPreferencesKey(UserSettingsMapper.KEY_CUE_SPEAK_RUN_EVENTS)
         val KEY_CUE_SPEECH_RATE = floatPreferencesKey(UserSettingsMapper.KEY_CUE_SPEECH_RATE)
+        val KEY_CUE_VOICE_GENDER = stringPreferencesKey(UserSettingsMapper.KEY_CUE_VOICE_GENDER)
+        val KEY_CUE_VOICE_TONE = stringPreferencesKey(UserSettingsMapper.KEY_CUE_VOICE_TONE)
     }
 }

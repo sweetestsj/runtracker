@@ -15,9 +15,12 @@ import com.robinworld.runtracker.data.db.TrackPointEntity
 import com.robinworld.runtracker.data.prefs.CueTriggerMode
 import com.robinworld.runtracker.data.prefs.DistanceUnit
 import com.robinworld.runtracker.data.prefs.UserSettingsRepository
+import com.robinworld.runtracker.data.prefs.VoiceGender
+import com.robinworld.runtracker.data.prefs.VoiceTone
 import com.robinworld.runtracker.data.repository.RunRepository
 import com.robinworld.runtracker.data.repository.ShoeRepository
 import com.robinworld.runtracker.data.weather.WeatherClient
+import com.robinworld.runtracker.domain.audio.CueSpeechSegment
 import com.robinworld.runtracker.domain.gps.GeoMath
 import com.robinworld.runtracker.domain.gps.PolylineEncoder
 import com.robinworld.runtracker.domain.gps.RawGpsFix
@@ -83,15 +86,30 @@ class RunTrackingControllerIntegrationTest {
     private class RecordingTtsEngine : TtsEngine {
         var listener: UtteranceListener? = null
         val spokenTexts = ArrayList<String>()
+        val spokenSegments = ArrayList<List<CueSpeechSegment>>()
+        var lastVoiceGender: VoiceGender? = null
+        var lastVoiceTone: VoiceTone? = null
 
         override fun setOnUtteranceCompletedListener(listener: UtteranceListener) {
             this.listener = listener
         }
 
         override fun setSpeechRate(rate: Float) = Unit
+        override fun applyVoiceProfile(
+            gender: VoiceGender,
+            tone: VoiceTone,
+            baseSpeechRate: Float,
+        ) {
+            lastVoiceGender = gender
+            lastVoiceTone = tone
+        }
         override fun setLanguage(locale: Locale): Boolean = true
         override fun speak(text: String, utteranceId: String): Boolean {
-            spokenTexts.add(text)
+            return speakSegments(listOf(CueSpeechSegment(text)), utteranceId)
+        }
+        override fun speakSegments(segments: List<CueSpeechSegment>, utteranceId: String): Boolean {
+            spokenSegments.add(segments)
+            spokenTexts.add(segments.joinToString(" ") { it.text })
             listener?.onDone(utteranceId)
             return true
         }
@@ -630,10 +648,14 @@ class RunTrackingControllerIntegrationTest {
             userSettingsRepository.setCueTriggerMode(CueTriggerMode.TIME)
             userSettingsRepository.setCueTimeIntervalSeconds(45)
             userSettingsRepository.setDistanceUnit(DistanceUnit.MILE)
+            userSettingsRepository.setCueVoiceGender(VoiceGender.MALE)
+            userSettingsRepository.setCueVoiceTone(VoiceTone.CRISP)
             awaitOnMain {
                 controller.liveState.value.settings.cueTriggerMode == CueTriggerMode.TIME &&
                     controller.liveState.value.settings.cueTimeIntervalSeconds == 45 &&
-                    controller.liveState.value.settings.distanceUnit == DistanceUnit.MILE
+                    controller.liveState.value.settings.distanceUnit == DistanceUnit.MILE &&
+                    controller.liveState.value.settings.cueVoiceGender == VoiceGender.MALE &&
+                    controller.liveState.value.settings.cueVoiceTone == VoiceTone.CRISP
             }
 
             // Advance moving GPS track >= 45s so TIME cue speaks in miles
@@ -658,8 +680,11 @@ class RunTrackingControllerIntegrationTest {
             )
             assertTrue(
                 "Expected spoken cue to use miles/per mile, got: ${fakeTts.spokenTexts}",
-                fakeTts.spokenTexts.any { it.contains("mile") },
+                fakeTts.spokenTexts.any { it.contains("mile") && it.contains("in.") },
             )
+            assertEquals(VoiceGender.MALE, fakeTts.lastVoiceGender)
+            assertEquals(VoiceTone.CRISP, fakeTts.lastVoiceTone)
+            assertEquals(350L, fakeTts.spokenSegments.last().first().pauseAfterMs)
 
             controller.discardCurrentRun()
         }

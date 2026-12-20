@@ -98,6 +98,8 @@ class UserSettingsRepositoryTest {
                 repo1.setCueSpeakElevationGain(true)
                 repo1.setCueSpeakRunEvents(false)
                 repo1.setCueSpeechRate(1.25f)
+                repo1.setCueVoiceGender(VoiceGender.MALE)
+                repo1.setCueVoiceTone(VoiceTone.ENERGETIC)
             } finally {
                 job1.cancelAndJoin()
             }
@@ -131,6 +133,8 @@ class UserSettingsRepositoryTest {
                 assertTrue(reloaded.cueSpeakElevationGain)
                 assertFalse(reloaded.cueSpeakRunEvents)
                 assertEquals(1.25f, reloaded.cueSpeechRate, 0.0f)
+                assertEquals(VoiceGender.MALE, reloaded.cueVoiceGender)
+                assertEquals(VoiceTone.ENERGETIC, reloaded.cueVoiceTone)
             } finally {
                 job2.cancelAndJoin()
             }
@@ -217,6 +221,8 @@ class UserSettingsRepositoryTest {
                     Double.NaN
                 prefs[intPreferencesKey(UserSettingsMapper.KEY_CUE_DISTANCE_INTERVAL_METERS)] = -5
                 prefs[floatPreferencesKey(UserSettingsMapper.KEY_CUE_SPEECH_RATE)] = 99f
+                prefs[stringPreferencesKey(UserSettingsMapper.KEY_CUE_VOICE_GENDER)] = "ALIEN"
+                prefs[stringPreferencesKey(UserSettingsMapper.KEY_CUE_VOICE_TONE)] = "SCREAMING"
                 // Write String under a Boolean key to verify immunity to ClassCastException
                 prefs[stringPreferencesKey(UserSettingsMapper.KEY_AUTO_PAUSE_ENABLED)] = "corrupt"
             }
@@ -229,6 +235,8 @@ class UserSettingsRepositoryTest {
             assertEquals(300.0, loaded.thresholdPaceSecPerKm, 0.0)
             assertEquals(1, loaded.cueDistanceIntervalMeters)
             assertEquals(1.5f, loaded.cueSpeechRate, 0.0f)
+            assertEquals(VoiceGender.DEFAULT, loaded.cueVoiceGender)
+            assertEquals(VoiceTone.NEUTRAL, loaded.cueVoiceTone)
             assertTrue(loaded.autoPauseEnabled)
         } finally {
             job.cancelAndJoin()

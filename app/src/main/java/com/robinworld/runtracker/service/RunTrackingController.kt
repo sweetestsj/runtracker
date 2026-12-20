@@ -227,7 +227,7 @@ class RunTrackingController @Inject constructor(
                 settings = settings,
             )
             lastFlushAtMs = nowMs
-            speakCues(result.cues, settings.cueSpeechRate)
+            speakCues(result.cues, settings)
 
             _liveState.update {
                 it.copy(
@@ -278,7 +278,7 @@ class RunTrackingController @Inject constructor(
 
             if (wasPaused) {
                 val resumed = engine.resume(nowMs)
-                speakCues(resumed.cues, settings.cueSpeechRate)
+                speakCues(resumed.cues, settings)
             }
             val snap = engine.snapshot()
             val updatedEntity = run.copy(
@@ -425,7 +425,7 @@ class RunTrackingController @Inject constructor(
             val gen = sessionGen
             val nowMs = clock.nowMs()
             val result = engine.onLocationFix(fix, nowMs)
-            speakCues(result.cues, _liveState.value.settings.cueSpeechRate)
+            speakCues(result.cues, _liveState.value.settings)
 
             _liveState.update {
                 it.copy(
@@ -453,7 +453,7 @@ class RunTrackingController @Inject constructor(
             val gen = sessionGen
             val nowMs = clock.nowMs()
             val result = engine.onTick(nowMs)
-            speakCues(result.cues, _liveState.value.settings.cueSpeechRate)
+            speakCues(result.cues, _liveState.value.settings)
 
             _liveState.update {
                 it.copy(
@@ -477,7 +477,7 @@ class RunTrackingController @Inject constructor(
             val gen = sessionGen
             val nowMs = clock.nowMs()
             val result = engine.pause(nowMs)
-            speakCues(result.cues, _liveState.value.settings.cueSpeechRate)
+            speakCues(result.cues, _liveState.value.settings)
 
             _liveState.update {
                 it.copy(
@@ -495,7 +495,7 @@ class RunTrackingController @Inject constructor(
             val gen = sessionGen
             val nowMs = clock.nowMs()
             val result = engine.resume(nowMs)
-            speakCues(result.cues, _liveState.value.settings.cueSpeechRate)
+            speakCues(result.cues, _liveState.value.settings)
 
             _liveState.update {
                 it.copy(
@@ -521,7 +521,7 @@ class RunTrackingController @Inject constructor(
             val nowMs = clock.nowMs()
             val result = engine.finish(nowMs)
             val summary = result.summary ?: return
-            speakCues(result.cues, _liveState.value.settings.cueSpeechRate)
+            speakCues(result.cues, _liveState.value.settings)
             runServiceBridge.stopTrackingService()
 
             flushLocked(expectedGen = gen, nowMs = nowMs, overrideStatus = RunStatus.PAUSED)
@@ -739,7 +739,7 @@ class RunTrackingController @Inject constructor(
         val clean = UserSettingsMapper.sanitize(newSettings)
         sessionMutex.withLock {
             val result = engine.updateSettings(clean)
-            speakCues(result.cues, clean.cueSpeechRate)
+            speakCues(result.cues, clean)
             _liveState.update {
                 it.copy(
                     settings = clean,
@@ -975,14 +975,21 @@ class RunTrackingController @Inject constructor(
         }
     }
 
-    private fun speakCues(cues: List<SessionCue>, speechRate: Float) {
+    private fun speakCues(cues: List<SessionCue>, settings: UserSettings) {
         for (cue in cues) {
-            val text = when (cue) {
-                is SessionCue.Event -> cue.spokenText
-                is SessionCue.Progress -> cue.spokenText
-            }
-            if (text.isNotBlank()) {
-                voiceCueSpeaker.speak(text, speechRate)
+            when (cue) {
+                is SessionCue.Event -> if (cue.spokenText.isNotBlank()) {
+                    voiceCueSpeaker.speak(
+                        text = cue.spokenText,
+                        speechRate = settings.cueSpeechRate,
+                        voiceGender = settings.cueVoiceGender,
+                        voiceTone = settings.cueVoiceTone,
+                    )
+                }
+                is SessionCue.Progress -> voiceCueSpeaker.speakAnnouncement(
+                    announcement = cue.announcement,
+                    settings = settings,
+                )
             }
         }
     }
