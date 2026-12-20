@@ -4,6 +4,7 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import com.robinworld.runtracker.domain.weather.WeatherSnapshot
 
 @Entity(
     tableName = "runs",
@@ -40,4 +41,27 @@ data class RunEntity(
     val rtss: Double? = null,
     val shoeId: Long? = null,
     val encodedPolyline: String? = null,
+    val weatherTempC: Double? = null,
+    val weatherFeelsLikeC: Double? = null,
+    val weatherHumidityPct: Int? = null,
+    val weatherWindSpeedKmh: Double? = null,
+    val weatherWindGustsKmh: Double? = null,
+    val weatherWindDirectionDeg: Double? = null,
+    val weatherCode: Int? = null,
 )
+
+fun RunEntity.toWeatherSnapshot(): WeatherSnapshot? {
+    val tempC = weatherTempC ?: return null
+    val windSpeed = weatherWindSpeedKmh ?: return null
+    val windDir = weatherWindDirectionDeg ?: return null
+    val code = weatherCode ?: return null
+    return WeatherSnapshot.createValidated(
+        temperatureC = tempC,
+        feelsLikeC = weatherFeelsLikeC,
+        humidityPct = weatherHumidityPct,
+        windSpeedKmh = windSpeed,
+        windGustsKmh = weatherWindGustsKmh,
+        windDirectionDeg = windDir,
+        weatherCode = code,
+    )
+}

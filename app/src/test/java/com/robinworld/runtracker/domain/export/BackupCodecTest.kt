@@ -459,4 +459,98 @@ class BackupCodecTest {
         assertEquals(0, java.lang.Float.floatToRawIntBits(payload.userSettings.autoPauseSpeedThresholdMps))
         assertEquals(0L, java.lang.Double.doubleToRawLongBits(payload.userSettings.weeklyDistanceGoalMeters))
     }
+
+    @Test
+    fun `legacy v1 backup without weather keys decodes with null weather and weather fields round-trip cleanly`() {
+        // Legacy v1 run JSON has zero weather keys
+        val legacyJson = """
+            {
+              "schemaVersion": 1,
+              "exportedAtMs": 1700000000000,
+              "shoes": [],
+              "runs": [
+                {
+                  "id": 1,
+                  "status": "COMPLETED",
+                  "title": "Legacy Run",
+                  "notes": "",
+                  "runType": "EASY",
+                  "startedAtMs": 1700000000000,
+                  "endedAtMs": 1700000300000,
+                  "elapsedTimeMs": 300000,
+                  "movingTimeMs": 300000,
+                  "distanceMeters": 1000.0,
+                  "elevationGainMeters": 10.0,
+                  "elevationLossMeters": 10.0,
+                  "avgPaceSecPerKm": 300.0,
+                  "ngpSecPerKm": 298.0,
+                  "rtss": 12.0,
+                  "shoeId": null,
+                  "encodedPolyline": null
+                }
+              ],
+              "trackPoints": [],
+              "splits": [],
+              "personalRecords": [],
+              "userSettings": {}
+            }
+        """.trimIndent()
+
+        val legacyDecoded = BackupCodec.decode(legacyJson)
+        assertTrue(legacyDecoded is BackupParseResult.Success)
+        val legacyRun = (legacyDecoded as BackupParseResult.Success).payload.runs.single()
+        assertEquals(null, legacyRun.weatherTempC)
+        assertEquals(null, legacyRun.weatherFeelsLikeC)
+        assertEquals(null, legacyRun.weatherHumidityPct)
+        assertEquals(null, legacyRun.weatherWindSpeedKmh)
+        assertEquals(null, legacyRun.weatherWindGustsKmh)
+        assertEquals(null, legacyRun.weatherWindDirectionDeg)
+        assertEquals(null, legacyRun.weatherCode)
+
+        // New payload with weather fields round-trips cleanly
+        val basePayload = samplePayload()
+        val withWeather = basePayload.copy(
+            runs = listOf(
+                basePayload.runs.single().copy(
+                    weatherTempC = 16.5,
+                    weatherFeelsLikeC = 15.0,
+                    weatherHumidityPct = 64,
+                    weatherWindSpeedKmh = 18.2,
+                    weatherWindGustsKmh = 27.5,
+                    weatherWindDirectionDeg = 315.0,
+                    weatherCode = 2,
+                ),
+            ),
+        )
+        val encoded = BackupCodec.encode(withWeather)
+        val roundTripped = BackupCodec.decode(encoded)
+        assertTrue(roundTripped is BackupParseResult.Success)
+        val run = (roundTripped as BackupParseResult.Success).payload.runs.single()
+        assertEquals(16.5, run.weatherTempC!!, 1e-9)
+        assertEquals(15.0, run.weatherFeelsLikeC!!, 1e-9)
+        assertEquals(64, run.weatherHumidityPct)
+        assertEquals(18.2, run.weatherWindSpeedKmh!!, 1e-9)
+        assertEquals(27.5, run.weatherWindGustsKmh!!, 1e-9)
+        assertEquals(315.0, run.weatherWindDirectionDeg!!, 1e-9)
+        assertEquals(2, run.weatherCode)
+
+        // Wrong type on weather field fails closed; out-of-range degrades to null; 360° normalizes to 0°
+        val wrongType = legacyJson.replace(
+            """"encodedPolyline": null""",
+            """"encodedPolyline": null, "weatherTempC": "hot"""",
+        )
+        assertTrue(BackupCodec.decode(wrongType) is BackupParseResult.Error)
+
+        val outOfRange = legacyJson.replace(
+            """"encodedPolyline": null""",
+            """"encodedPolyline": null, "weatherTempC": 999.0, "weatherHumidityPct": 150, "weatherWindDirectionDeg": 360.0, "weatherCode": 500""",
+        )
+        val oorRes = BackupCodec.decode(outOfRange)
+        assertTrue(oorRes is BackupParseResult.Success)
+        val oorRun = (oorRes as BackupParseResult.Success).payload.runs.single()
+        assertEquals(null, oorRun.weatherTempC)
+        assertEquals(null, oorRun.weatherHumidityPct)
+        assertEquals(0.0, oorRun.weatherWindDirectionDeg!!, 0.0)
+        assertEquals(null, oorRun.weatherCode)
+    }
 }

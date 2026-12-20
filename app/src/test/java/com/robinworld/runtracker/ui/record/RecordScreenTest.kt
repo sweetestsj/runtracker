@@ -18,9 +18,12 @@ import com.robinworld.runtracker.data.prefs.DistanceUnit
 import com.robinworld.runtracker.data.prefs.UserSettings
 import com.robinworld.runtracker.domain.gps.LatLon
 import com.robinworld.runtracker.domain.gps.RoutePoint
+import com.robinworld.runtracker.domain.metrics.IntervalSplit
 import com.robinworld.runtracker.domain.tracking.RunSessionSnapshot
 import com.robinworld.runtracker.domain.tracking.RunSessionState
 import com.robinworld.runtracker.domain.tracking.RunSessionSummary
+import com.robinworld.runtracker.domain.weather.WeatherLoadState
+import com.robinworld.runtracker.domain.weather.WeatherSnapshot
 import com.robinworld.runtracker.service.GpsLockStatus
 import com.robinworld.runtracker.service.LiveRunUiState
 import com.robinworld.runtracker.service.NewPrUiModel
@@ -283,7 +286,7 @@ class RecordScreenTest {
         }
 
         composeRule.onNodeWithTag("record_post_run_view").assertIsDisplayed()
-        composeRule.onNodeWithTag("post_run_new_prs_banner").assertIsDisplayed()
+        composeRule.onNodeWithTag("post_run_new_prs_banner").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("post_run_title_input").performScrollTo().performTextReplacement("Speed Workout")
         assertEquals("Speed Workout", titleEdited)
 
@@ -295,6 +298,169 @@ class RecordScreenTest {
 
         composeRule.onNodeWithTag("post_run_discard_btn").performScrollTo().performClick()
         assertTrue(discarded)
+    }
+
+    @Test
+    fun `post-run view orders Summary and Weather above 500m splits above Route Map and opens NGP rTSS info dialogs`() {
+        val summary = RunSessionSummary(
+            runId = 88L,
+            startedAtMs = 1_000L,
+            endedAtMs = 301_000L,
+            elapsedTimeMs = 300_000L,
+            movingTimeMs = 300_000L,
+            distanceMeters = 1_200.0,
+            elevationGainMeters = 18.0,
+            elevationLossMeters = 12.0,
+            avgPaceSecPerKm = 250.0,
+            ngpSpeedMps = 4.1,
+            ngpSecPerKm = 243.9,
+            rtss = 14.0,
+            encodedPolyline = "_p~iF~ps|U",
+            splitsKm = emptyList(),
+            splitsMile = emptyList(),
+            personalRecords = emptyList(),
+            trackPoints = emptyList(),
+        )
+        val splits500m = listOf(
+            IntervalSplit(1, 0.0, 500.0, 500.0, 122_000L, 122_000L, 244.0, -6.0, 6.0, 0.0),
+            IntervalSplit(2, 500.0, 1_000.0, 500.0, 128_000L, 250_000L, 256.0, 6.0, 12.0, 4.0),
+            IntervalSplit(3, 1_000.0, 1_200.0, 200.0, 50_000L, 300_000L, 250.0, 0.0, 0.0, 8.0),
+        )
+        val weather = WeatherSnapshot(
+            temperatureC = 18.0,
+            feelsLikeC = 16.0,
+            humidityPct = 62,
+            windSpeedKmh = 20.0,
+            windGustsKmh = 31.0,
+            windDirectionDeg = 0.0,
+            weatherCode = 2,
+        )
+        val uiState = RecordUiState(
+            live = LiveRunUiState(
+                sessionState = RunSessionState.FINISHED,
+                postRunSummary = PostRunSummaryUiState(
+                    runId = 88L,
+                    startedAtMs = 1_000L,
+                    endedAtMs = 301_000L,
+                    elapsedTimeMs = 300_000L,
+                    movingTimeMs = 300_000L,
+                    distanceMeters = 1_200.0,
+                    elevationGainMeters = 18.0,
+                    elevationLossMeters = 12.0,
+                    avgPaceSecPerKm = 250.0,
+                    ngpSecPerKm = 243.9,
+                    rtss = 14.0,
+                    encodedPolyline = "_p~iF~ps|U",
+                    routePoints = listOf(RoutePoint(37.77, -122.41, 0), RoutePoint(37.78, -122.41, 0)),
+                    defaultTitle = "Morning Run",
+                    selectedShoeId = null,
+                    newPrs = emptyList(),
+                    summary = summary,
+                    intervalSplits500m = splits500m,
+                    weatherState = WeatherLoadState.Loaded(weather),
+                    runBearingDeg = 0.0,
+                ),
+            ),
+            draftTitle = "Morning Run",
+        )
+
+        composeRule.setContent {
+            RunTrackerTheme(dynamicColor = false) {
+                RecordScreen(uiState = uiState, callbacks = RecordScreenCallbacks())
+            }
+        }
+
+        val summaryTop = composeRule.onNodeWithTag("post_run_summary_panel").fetchSemanticsNode().positionInRoot.y
+        val weatherTop = composeRule.onNodeWithTag("weather_wind_card").fetchSemanticsNode().positionInRoot.y
+        val splitsTop = composeRule.onNodeWithTag("post_run_500m_splits_card").fetchSemanticsNode().positionInRoot.y
+        val mapTop = composeRule.onNodeWithTag("route_map_canvas").fetchSemanticsNode().positionInRoot.y
+
+        assertTrue("Expected summary above weather ($summaryTop < $weatherTop)", summaryTop < weatherTop)
+        assertTrue("Expected weather above 500m splits ($weatherTop < $splitsTop)", weatherTop < splitsTop)
+        assertTrue("Expected 500m splits above route map ($splitsTop < $mapTop)", splitsTop < mapTop)
+
+        composeRule.onNodeWithTag("weather_wind_speed").assertTextContains("20 km/h")
+        composeRule.onNodeWithTag("weather_wind_gusts").assertTextContains("Gusts 31 km/h")
+        composeRule.onNodeWithTag("weather_wind_direction").assertTextContains("N 0°")
+        composeRule.onNodeWithTag("weather_wind_effect_chip").assertTextContains("Headwind")
+        composeRule.onNodeWithTag("weather_condition").assertTextContains("Partly Cloudy")
+        composeRule.onNodeWithTag("weather_temperature").assertTextContains("18°C", substring = true)
+        composeRule.onNodeWithTag("weather_humidity").assertTextContains("62%")
+
+        composeRule.onNodeWithTag("interval_split_dist_1").performScrollTo().assertTextContains("0.5k")
+        composeRule.onNodeWithTag("interval_split_delta_1").assertTextContains("-0:06")
+        composeRule.onNodeWithTag("interval_split_dist_2").performScrollTo().assertTextContains("1.0k")
+        composeRule.onNodeWithTag("interval_split_delta_2").assertTextContains("+0:06")
+        composeRule.onNodeWithTag("interval_split_dist_3").performScrollTo().assertTextContains("1.2k")
+
+        // Tap NGP info icon -> dialog opens and dismisses cleanly
+        composeRule.onNodeWithTag("post_run_ngp_info_btn").performScrollTo().performClick()
+        composeRule.onNodeWithTag("metric_info_dialog_NGP").assertIsDisplayed()
+        composeRule.onNodeWithTag("metric_info_dismiss_btn").performClick()
+        composeRule.onNodeWithTag("metric_info_dialog_NGP").assertDoesNotExist()
+
+        // Tap rTSS info icon -> dialog opens and dismisses cleanly
+        composeRule.onNodeWithTag("post_run_rtss_info_btn").performScrollTo().performClick()
+        composeRule.onNodeWithTag("metric_info_dialog_RTSS").assertIsDisplayed()
+        composeRule.onNodeWithTag("metric_info_dismiss_btn").performClick()
+        composeRule.onNodeWithTag("metric_info_dialog_RTSS").assertDoesNotExist()
+    }
+
+    @Test
+    fun `post-run weather offline state shows graceful fallback message`() {
+        val summary = RunSessionSummary(
+            runId = 89L,
+            startedAtMs = 1_000L,
+            endedAtMs = 61_000L,
+            elapsedTimeMs = 60_000L,
+            movingTimeMs = 60_000L,
+            distanceMeters = 250.0,
+            elevationGainMeters = 0.0,
+            elevationLossMeters = 0.0,
+            avgPaceSecPerKm = 240.0,
+            ngpSpeedMps = null,
+            ngpSecPerKm = null,
+            rtss = null,
+            encodedPolyline = "",
+            splitsKm = emptyList(),
+            splitsMile = emptyList(),
+            personalRecords = emptyList(),
+            trackPoints = emptyList(),
+        )
+        composeRule.setContent {
+            RunTrackerTheme(dynamicColor = false) {
+                RecordScreen(
+                    uiState = RecordUiState(
+                        live = LiveRunUiState(
+                            sessionState = RunSessionState.FINISHED,
+                            postRunSummary = PostRunSummaryUiState(
+                                runId = 89L,
+                                startedAtMs = 1_000L,
+                                endedAtMs = 61_000L,
+                                elapsedTimeMs = 60_000L,
+                                movingTimeMs = 60_000L,
+                                distanceMeters = 250.0,
+                                elevationGainMeters = 0.0,
+                                elevationLossMeters = 0.0,
+                                avgPaceSecPerKm = 240.0,
+                                ngpSecPerKm = null,
+                                rtss = null,
+                                encodedPolyline = "",
+                                routePoints = emptyList(),
+                                defaultTitle = "Short Run",
+                                selectedShoeId = null,
+                                newPrs = emptyList(),
+                                summary = summary,
+                                weatherState = WeatherLoadState.Unavailable,
+                            ),
+                        ),
+                    ),
+                    callbacks = RecordScreenCallbacks(),
+                )
+            }
+        }
+        composeRule.onNodeWithTag("weather_unavailable").assertIsDisplayed()
+        composeRule.onNodeWithText("Weather unavailable offline").assertIsDisplayed()
     }
 
     @Test

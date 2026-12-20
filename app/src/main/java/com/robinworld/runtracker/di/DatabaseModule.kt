@@ -29,7 +29,9 @@ object DatabaseModule {
             context,
             RunTrackerDatabase::class.java,
             DATABASE_NAME,
-        ).build()
+        )
+            .addMigrations(RunTrackerDatabase.MIGRATION_1_2)
+            .build()
     }
 
     @Provides

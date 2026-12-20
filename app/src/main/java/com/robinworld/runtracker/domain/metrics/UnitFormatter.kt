@@ -157,4 +157,57 @@ object UnitFormatter {
         }
         return formatDistanceWithUnit(normalized, unit)
     }
+
+    fun formatIntervalDistance(endDistanceMeters: Double): String {
+        val safe = if (endDistanceMeters.isFinite() && endDistanceMeters >= 0.0) endDistanceMeters else 0.0
+        return if (safe < 100.0) {
+            String.format(Locale.ROOT, "%.0fm", safe)
+        } else {
+            String.format(Locale.ROOT, "%.1fk", safe / GeoMath.METERS_PER_KM)
+        }
+    }
+
+    fun roundedPaceDeltaSeconds(deltaSecPerKm: Double?, unit: DistanceUnit): Long? {
+        if (deltaSecPerKm == null || !deltaSecPerKm.isFinite()) return null
+        val unitDelta = when (unit) {
+            DistanceUnit.KM -> deltaSecPerKm
+            DistanceUnit.MILE -> deltaSecPerKm * (GeoMath.METERS_PER_MILE / GeoMath.METERS_PER_KM)
+        }
+        if (!unitDelta.isFinite()) return null
+        return unitDelta.roundToLong()
+    }
+
+    fun formatPaceDelta(deltaSecPerKm: Double?, unit: DistanceUnit): String {
+        val roundedSec = roundedPaceDeltaSeconds(deltaSecPerKm, unit) ?: return "--"
+        if (roundedSec == 0L) return "0:00"
+        val sign = if (roundedSec < 0L) "-" else "+"
+        val absSec = kotlin.math.abs(roundedSec)
+        val minutes = absSec / 60L
+        val seconds = absSec % 60L
+        return String.format(Locale.ROOT, "%s%d:%02d", sign, minutes, seconds)
+    }
+
+    fun formatCompactElevationDelta(
+        gainMeters: Double,
+        lossMeters: Double,
+        unit: DistanceUnit,
+    ): String {
+        val safeGain = if (gainMeters.isFinite() && gainMeters > 0.0) gainMeters else 0.0
+        val safeLoss = if (lossMeters.isFinite() && lossMeters > 0.0) lossMeters else 0.0
+        val gainRounded = when (unit) {
+            DistanceUnit.KM -> safeGain.roundToLong()
+            DistanceUnit.MILE -> (safeGain * FEET_PER_METER).roundToLong()
+        }
+        val lossRounded = when (unit) {
+            DistanceUnit.KM -> safeLoss.roundToLong()
+            DistanceUnit.MILE -> (safeLoss * FEET_PER_METER).roundToLong()
+        }
+        val suffix = elevationUnitLabel(unit)
+        return when {
+            gainRounded == 0L && lossRounded == 0L -> "0$suffix"
+            gainRounded > 0L && lossRounded == 0L -> "+$gainRounded$suffix"
+            gainRounded == 0L && lossRounded > 0L -> "-$lossRounded$suffix"
+            else -> "+$gainRounded/-$lossRounded"
+        }
+    }
 }

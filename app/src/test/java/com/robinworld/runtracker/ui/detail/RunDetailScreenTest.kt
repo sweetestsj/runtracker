@@ -16,9 +16,11 @@ import com.robinworld.runtracker.data.db.RunType
 import com.robinworld.runtracker.data.db.ShoeEntity
 import com.robinworld.runtracker.data.prefs.DistanceUnit
 import com.robinworld.runtracker.domain.gps.LatLon
+import com.robinworld.runtracker.domain.metrics.IntervalSplit
 import com.robinworld.runtracker.domain.metrics.RouteChartProjection
 import com.robinworld.runtracker.domain.metrics.SplitInput
 import com.robinworld.runtracker.domain.metrics.TrackPointSample
+import com.robinworld.runtracker.domain.weather.WeatherSnapshot
 import com.robinworld.runtracker.ui.theme.RunTrackerTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -119,6 +121,20 @@ class RunDetailScreenTest {
             scrubLocation = LatLon(37.775, -122.418),
             splits = splits,
             paceZones = zones,
+            splits500m = listOf(
+                IntervalSplit(1, 0.0, 500.0, 500.0, 125_000L, 125_000L, 250.0, 0.0, 10.0, 0.0),
+                IntervalSplit(2, 500.0, 1_000.0, 500.0, 125_000L, 250_000L, 250.0, 0.0, 0.0, 4.0),
+            ),
+            weather = WeatherSnapshot(
+                temperatureC = 19.0,
+                feelsLikeC = 18.0,
+                humidityPct = 55,
+                windSpeedKmh = 14.0,
+                windGustsKmh = 21.0,
+                windDirectionDeg = 180.0,
+                weatherCode = 0,
+            ),
+            runBearingDeg = 0.0,
         )
 
         composeRule.setContent {
@@ -150,6 +166,20 @@ class RunDetailScreenTest {
         composeRule.onNodeWithTag("detail_metric_rtss").assertTextContains("18")
         composeRule.onNodeWithTag("detail_notes_text").assertTextContains("Steady cruise")
 
+        // NGP and rTSS info dialogs
+        composeRule.onNodeWithTag("detail_ngp_info_btn").performScrollTo().performClick()
+        composeRule.onNodeWithTag("metric_info_dialog_NGP").assertIsDisplayed()
+        composeRule.onNodeWithTag("metric_info_dismiss_btn").performClick()
+        composeRule.onNodeWithTag("detail_rtss_info_btn").performScrollTo().performClick()
+        composeRule.onNodeWithTag("metric_info_dialog_RTSS").assertIsDisplayed()
+        composeRule.onNodeWithTag("metric_info_dismiss_btn").performClick()
+
+        // Weather & Wind card
+        composeRule.onNodeWithTag("weather_wind_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("weather_wind_speed").assertTextContains("14 km/h")
+        composeRule.onNodeWithTag("weather_wind_effect_chip").assertTextContains("Tailwind")
+        composeRule.onNodeWithTag("weather_condition").assertTextContains("Clear")
+
         composeRule.onNodeWithTag("detail_chart_scrub_readout").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("detail_chart_scrub_clear_btn").performClick()
         assertEquals(null, scrubbedFraction)
@@ -161,6 +191,14 @@ class RunDetailScreenTest {
         assertTrue((scrubbedFraction ?: -1f) in 0.4f..0.6f)
         composeRule.onNodeWithTag("detail_pace_chart").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("detail_split_row_1").performScrollTo().assertIsDisplayed()
+
+        // Toggle 500m / 1 km splits
+        composeRule.onNodeWithTag("detail_splits_toggle_500m").performScrollTo().performClick()
+        composeRule.onNodeWithTag("interval_split_row_1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("interval_split_row_2").assertIsDisplayed()
+        composeRule.onNodeWithTag("detail_splits_toggle_unit").performScrollTo().performClick()
+        composeRule.onNodeWithTag("detail_split_row_1").performScrollTo().assertIsDisplayed()
+
         composeRule.onNodeWithTag("detail_pace_zones_card").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("detail_pace_zone_pct_5").assertTextContains("100%", substring = true)
 
@@ -234,5 +272,6 @@ class RunDetailScreenTest {
 
         composeRule.onNodeWithTag("detail_export_gpx_btn").performClick()
         composeRule.onNodeWithText("GPX export unavailable").assertIsDisplayed()
+        composeRule.onNodeWithTag("weather_wind_card").assertDoesNotExist()
     }
 }

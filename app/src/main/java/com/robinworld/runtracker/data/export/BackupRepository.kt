@@ -193,6 +193,13 @@ class BackupRepository @Inject constructor(
                         rtss = it.rtss,
                         shoeId = it.shoeId,
                         encodedPolyline = it.encodedPolyline,
+                        weatherTempC = it.weatherTempC,
+                        weatherFeelsLikeC = it.weatherFeelsLikeC,
+                        weatherHumidityPct = it.weatherHumidityPct,
+                        weatherWindSpeedKmh = it.weatherWindSpeedKmh,
+                        weatherWindGustsKmh = it.weatherWindGustsKmh,
+                        weatherWindDirectionDeg = it.weatherWindDirectionDeg,
+                        weatherCode = it.weatherCode,
                     )
                 },
                 trackPoints = dbSnapshot.trackPoints.map {
@@ -326,6 +333,13 @@ class BackupRepository @Inject constructor(
                     rtss = it.rtss,
                     shoeId = it.shoeId,
                     encodedPolyline = it.encodedPolyline,
+                    weatherTempC = it.weatherTempC,
+                    weatherFeelsLikeC = it.weatherFeelsLikeC,
+                    weatherHumidityPct = it.weatherHumidityPct,
+                    weatherWindSpeedKmh = it.weatherWindSpeedKmh,
+                    weatherWindGustsKmh = it.weatherWindGustsKmh,
+                    weatherWindDirectionDeg = it.weatherWindDirectionDeg,
+                    weatherCode = it.weatherCode,
                 )
             }
             val trackPointEntities = payload.trackPoints.map {

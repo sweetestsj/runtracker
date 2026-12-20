@@ -9,6 +9,8 @@ import com.robinworld.runtracker.service.FusedLocationClientImpl
 import com.robinworld.runtracker.service.LocationClient
 import com.robinworld.runtracker.service.RunServiceBridge
 import com.robinworld.runtracker.service.SystemClock
+import com.robinworld.runtracker.data.weather.OpenMeteoWeatherClient
+import com.robinworld.runtracker.data.weather.WeatherClient
 import com.robinworld.runtracker.service.TtsEngine
 import dagger.Binds
 import dagger.Module
@@ -48,6 +50,10 @@ abstract class TrackingModule {
     @Binds
     @Singleton
     abstract fun bindClock(impl: SystemClock): Clock
+
+    @Binds
+    @Singleton
+    abstract fun bindWeatherClient(impl: OpenMeteoWeatherClient): WeatherClient
 
     companion object {
         @Provides

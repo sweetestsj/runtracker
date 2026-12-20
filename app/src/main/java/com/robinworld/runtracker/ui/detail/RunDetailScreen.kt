@@ -68,7 +68,12 @@ import com.robinworld.runtracker.data.db.RunType
 import com.robinworld.runtracker.data.db.ShoeEntity
 import com.robinworld.runtracker.domain.metrics.PaceZone
 import com.robinworld.runtracker.domain.metrics.UnitFormatter
+import com.robinworld.runtracker.domain.weather.WeatherLoadState
+import com.robinworld.runtracker.ui.components.MetricInfoDialog
+import com.robinworld.runtracker.ui.components.MetricInfoType
+import com.robinworld.runtracker.ui.components.MetricLabelWithInfo
 import com.robinworld.runtracker.ui.components.PaceColoredRouteMapCanvas
+import com.robinworld.runtracker.ui.components.WeatherWindCard
 import com.robinworld.runtracker.ui.components.paceZoneColor
 import kotlinx.coroutines.launch
 
@@ -345,6 +350,7 @@ private fun RunDetailBody(
 ) {
     val run = content.run
     val unit = content.unit
+    var activeMetricInfo by remember { mutableStateOf<MetricInfoType?>(null) }
 
     Column(
         modifier = modifier
@@ -497,16 +503,20 @@ private fun RunDetailBody(
                         testTag = "detail_metric_avg_pace",
                         modifier = Modifier.weight(1f),
                     )
-                    DetailMetricCell(
+                    DetailMetricCellWithInfo(
                         label = "NGP",
                         value = UnitFormatter.formatPaceWithUnit(run.ngpSecPerKm, unit),
                         testTag = "detail_metric_ngp",
+                        infoTestTag = "detail_ngp_info_btn",
+                        onInfoClick = { activeMetricInfo = MetricInfoType.NGP },
                         modifier = Modifier.weight(1f),
                     )
-                    DetailMetricCell(
+                    DetailMetricCellWithInfo(
                         label = "rTSS",
                         value = UnitFormatter.formatRtss(run.rtss),
                         testTag = "detail_metric_rtss",
+                        infoTestTag = "detail_rtss_info_btn",
+                        onInfoClick = { activeMetricInfo = MetricInfoType.RTSS },
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -544,6 +554,14 @@ private fun RunDetailBody(
             }
         }
 
+        content.weather?.let { weather ->
+            WeatherWindCard(
+                weatherState = WeatherLoadState.Loaded(weather),
+                unit = unit,
+                runBearingDeg = content.runBearingDeg,
+            )
+        }
+
         ActivityChartsSection(
             chartSeries = content.chartSeries,
             unit = unit,
@@ -555,10 +573,18 @@ private fun RunDetailBody(
         SplitsTableCard(
             splits = content.splits,
             unit = unit,
+            splits500m = content.splits500m,
         )
 
         PaceZoneBreakdownCard(
             zones = content.paceZones,
+        )
+    }
+
+    activeMetricInfo?.let { infoType ->
+        MetricInfoDialog(
+            infoType = infoType,
+            onDismiss = { activeMetricInfo = null },
         )
     }
 }
@@ -575,6 +601,33 @@ private fun DetailMetricCell(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.testTag(testTag),
+        )
+    }
+}
+
+@Composable
+private fun DetailMetricCellWithInfo(
+    label: String,
+    value: String,
+    testTag: String,
+    infoTestTag: String,
+    onInfoClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier) {
+        MetricLabelWithInfo(
+            label = label,
+            labelStyle = MaterialTheme.typography.labelSmall,
+            onInfoClick = onInfoClick,
+            infoTestTag = infoTestTag,
         )
         Text(
             text = value,

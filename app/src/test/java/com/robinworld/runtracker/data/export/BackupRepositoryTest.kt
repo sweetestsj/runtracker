@@ -167,6 +167,13 @@ class BackupRepositoryTest {
                 avgPaceSecPerKm = 240.0,
                 shoeId = shoeId,
                 encodedPolyline = "_p~iF~ps|U",
+                weatherTempC = 16.5,
+                weatherFeelsLikeC = 15.0,
+                weatherHumidityPct = 61,
+                weatherWindSpeedKmh = 14.0,
+                weatherWindGustsKmh = 22.0,
+                weatherWindDirectionDeg = 270.0,
+                weatherCode = 2,
             ),
         )
         runRepository.insertTrackPoints(
@@ -242,7 +249,15 @@ class BackupRepositoryTest {
         assertEquals(1, db.shoeDao().getAll().size)
         assertEquals("Alphafly 3", db.shoeDao().getAll().single().name)
         assertEquals(1, db.runDao().getAll().size)
-        assertEquals("Race 5K", db.runDao().getAll().single().title)
+        val restoredRun = db.runDao().getAll().single()
+        assertEquals("Race 5K", restoredRun.title)
+        assertEquals(16.5, restoredRun.weatherTempC!!, 1e-9)
+        assertEquals(15.0, restoredRun.weatherFeelsLikeC!!, 1e-9)
+        assertEquals(61, restoredRun.weatherHumidityPct)
+        assertEquals(14.0, restoredRun.weatherWindSpeedKmh!!, 1e-9)
+        assertEquals(22.0, restoredRun.weatherWindGustsKmh!!, 1e-9)
+        assertEquals(270.0, restoredRun.weatherWindDirectionDeg!!, 1e-9)
+        assertEquals(2, restoredRun.weatherCode)
         assertEquals(2, db.trackPointDao().getAll().size)
         assertEquals(1, db.splitDao().getAll().size)
         assertEquals(1, db.personalRecordDao().getAll().size)

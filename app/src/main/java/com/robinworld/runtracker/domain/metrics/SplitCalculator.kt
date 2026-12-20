@@ -15,7 +15,23 @@ data class SplitMetric(
     val avgGradeAdjustedPaceSecPerKm: Double?,
 )
 
+data class IntervalSplit(
+    val intervalIndex: Int,
+    val startDistanceMeters: Double,
+    val endDistanceMeters: Double,
+    val distanceMeters: Double,
+    val durationMs: Long,
+    val cumulativeDurationMs: Long,
+    val paceSecPerKm: Double?,
+    val paceDeltaVsAvgSecPerKm: Double?,
+    val elevationGainMeters: Double,
+    val elevationLossMeters: Double,
+)
+
 object SplitCalculator {
+    const val DEFAULT_INTERVAL_METERS: Double = 500.0
+    private const val MAX_SPLIT_COUNT: Int = 10_000
+
     fun unitDistanceMeters(unit: DistanceUnit): Double = when (unit) {
         DistanceUnit.KM -> GeoMath.METERS_PER_KM
         DistanceUnit.MILE -> GeoMath.METERS_PER_MILE
@@ -26,9 +42,107 @@ object SplitCalculator {
         unit: DistanceUnit,
         includePartialFinalSplit: Boolean = true,
     ): List<SplitMetric> {
-        if (points.size < 2) return emptyList()
+        val rawSplits = calculateRawSplits(
+            points = points,
+            intervalMeters = unitDistanceMeters(unit),
+            includePartialFinalSplit = includePartialFinalSplit,
+        )
+        return rawSplits.map { raw ->
+            SplitMetric(
+                unitType = unit,
+                splitNumber = raw.splitNumber,
+                distanceMeters = raw.distanceMeters,
+                durationMs = raw.durationMs,
+                elevationGainMeters = raw.elevationGainMeters,
+                elevationLossMeters = raw.elevationLossMeters,
+                avgGradeAdjustedPaceSecPerKm = computeGapPace(
+                    gapEquivalentDistanceMeters = raw.gapEquivalentDistanceMeters,
+                    durationMs = raw.durationMs,
+                ),
+            )
+        }
+    }
 
-        val unitMeters = unitDistanceMeters(unit)
+    fun computeIntervalSplits(
+        trackPoints: List<FilteredTrackPoint>,
+        intervalMeters: Double = DEFAULT_INTERVAL_METERS,
+        avgPaceSecPerKm: Double? = null,
+    ): List<IntervalSplit> {
+        if (!intervalMeters.isFinite() || intervalMeters <= 0.0) return emptyList()
+        val rawSplits = calculateRawSplits(
+            points = trackPoints,
+            intervalMeters = intervalMeters,
+            includePartialFinalSplit = true,
+        )
+        if (rawSplits.isEmpty()) return emptyList()
+
+        val validAvgPace = avgPaceSecPerKm?.takeIf { it.isFinite() && it > 0.0 }
+        val result = ArrayList<IntervalSplit>(rawSplits.size)
+        var cumulativeDistance = 0.0
+        var cumulativeDurationMs = 0L
+
+        for (raw in rawSplits) {
+            val startDist = cumulativeDistance
+            val endDist = startDist + raw.distanceMeters
+            cumulativeDistance = endDist
+            cumulativeDurationMs += raw.durationMs
+
+            val paceSecPerKm = computePaceSecPerKm(raw.distanceMeters, raw.durationMs)
+            val paceDelta = if (paceSecPerKm != null && validAvgPace != null) {
+                val delta = paceSecPerKm - validAvgPace
+                if (delta == 0.0) 0.0 else delta
+            } else {
+                null
+            }
+
+            result.add(
+                IntervalSplit(
+                    intervalIndex = raw.splitNumber,
+                    startDistanceMeters = startDist,
+                    endDistanceMeters = endDist,
+                    distanceMeters = raw.distanceMeters,
+                    durationMs = raw.durationMs,
+                    cumulativeDurationMs = cumulativeDurationMs,
+                    paceSecPerKm = paceSecPerKm,
+                    paceDeltaVsAvgSecPerKm = paceDelta,
+                    elevationGainMeters = raw.elevationGainMeters,
+                    elevationLossMeters = raw.elevationLossMeters,
+                ),
+            )
+        }
+        return result
+    }
+
+    private data class RawSplit(
+        val splitNumber: Int,
+        val distanceMeters: Double,
+        val durationMs: Long,
+        val elevationGainMeters: Double,
+        val elevationLossMeters: Double,
+        val gapEquivalentDistanceMeters: Double,
+    )
+
+    private fun calculateRawSplits(
+        points: List<FilteredTrackPoint>,
+        intervalMeters: Double,
+        includePartialFinalSplit: Boolean,
+    ): List<RawSplit> {
+        if (points.size < 2 || !intervalMeters.isFinite() || intervalMeters <= 0.0) {
+            return emptyList()
+        }
+
+        val maxDistance = points.maxOfOrNull {
+            if (it.cumulativeDistanceMeters.isFinite() && it.cumulativeDistanceMeters >= 0.0) {
+                it.cumulativeDistanceMeters
+            } else {
+                0.0
+            }
+        } ?: 0.0
+        val estimatedSplits = maxDistance / intervalMeters
+        if (!estimatedSplits.isFinite() || estimatedSplits > MAX_SPLIT_COUNT) {
+            return emptyList()
+        }
+
         val hasExplicitMovingTime = points.any { it.movingTimeMs > 0L }
         val gapSegments = GapCalculator.computeGapSegments(points)
         val gradeFactorByPairIndex = HashMap<Int, Double>(gapSegments.size)
@@ -37,9 +151,9 @@ object SplitCalculator {
                 GapCalculator.gradeAdjustmentFactor(seg.smoothedGrade)
         }
 
-        val splits = ArrayList<SplitMetric>()
+        val splits = ArrayList<RawSplit>()
         var splitNumber = 1
-        var nextBoundaryDist = unitMeters
+        var nextBoundaryDist = intervalMeters
 
         var currentSplitDistance = 0.0
         var currentSplitDurationMs = 0L
@@ -50,7 +164,11 @@ object SplitCalculator {
         for (i in 1 until points.size) {
             val prev = points[i - 1]
             val curr = points[i]
-            if (curr.timestampMs < prev.timestampMs ||
+            if (!prev.cumulativeDistanceMeters.isFinite() ||
+                !curr.cumulativeDistanceMeters.isFinite() ||
+                prev.cumulativeDistanceMeters < 0.0 ||
+                curr.cumulativeDistanceMeters < 0.0 ||
+                curr.timestampMs < prev.timestampMs ||
                 curr.cumulativeDistanceMeters < prev.cumulativeDistanceMeters
             ) {
                 continue
@@ -114,22 +232,18 @@ object SplitCalculator {
                 currentSplitGapEquivalentDistance += sliceDist * gapFactor
 
                 splits.add(
-                    SplitMetric(
-                        unitType = unit,
+                    RawSplit(
                         splitNumber = splitNumber,
                         distanceMeters = currentSplitDistance,
                         durationMs = currentSplitDurationMs,
                         elevationGainMeters = currentSplitGain,
                         elevationLossMeters = currentSplitLoss,
-                        avgGradeAdjustedPaceSecPerKm = computeGapPace(
-                            gapEquivalentDistanceMeters = currentSplitGapEquivalentDistance,
-                            durationMs = currentSplitDurationMs,
-                        ),
+                        gapEquivalentDistanceMeters = currentSplitGapEquivalentDistance,
                     ),
                 )
 
                 splitNumber += 1
-                nextBoundaryDist = splitNumber * unitMeters
+                nextBoundaryDist = splitNumber * intervalMeters
                 currentSplitDistance = 0.0
                 currentSplitDurationMs = 0L
                 currentSplitGain = 0.0
@@ -158,22 +272,31 @@ object SplitCalculator {
 
         if (includePartialFinalSplit && currentSplitDistance > 0.01) {
             splits.add(
-                SplitMetric(
-                    unitType = unit,
+                RawSplit(
                     splitNumber = splitNumber,
                     distanceMeters = currentSplitDistance,
                     durationMs = currentSplitDurationMs,
                     elevationGainMeters = currentSplitGain,
                     elevationLossMeters = currentSplitLoss,
-                    avgGradeAdjustedPaceSecPerKm = computeGapPace(
-                        gapEquivalentDistanceMeters = currentSplitGapEquivalentDistance,
-                        durationMs = currentSplitDurationMs,
-                    ),
+                    gapEquivalentDistanceMeters = currentSplitGapEquivalentDistance,
                 ),
             )
         }
 
         return splits
+    }
+
+    private fun computePaceSecPerKm(
+        distanceMeters: Double,
+        durationMs: Long,
+    ): Double? {
+        if (!distanceMeters.isFinite() || distanceMeters <= 0.5 || durationMs <= 0L) {
+            return null
+        }
+        val speedMps = distanceMeters / (durationMs / 1000.0)
+        if (!speedMps.isFinite() || speedMps <= 0.0) return null
+        val paceSecPerKm = GeoMath.METERS_PER_KM / speedMps
+        return paceSecPerKm.takeIf { it.isFinite() && it > 0.0 }
     }
 
     private fun computeGapPace(

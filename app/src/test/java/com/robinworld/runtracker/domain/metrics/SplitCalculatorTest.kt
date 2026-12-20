@@ -99,4 +99,93 @@ class SplitCalculatorTest {
         assertEquals(1_609.344, mileSplits[1].distanceMeters, 1e-4)
         assertEquals(482_803.0, mileSplits[0].durationMs.toDouble(), 2.0)
     }
+
+    @Test
+    fun `computeIntervalSplits computes 500m intervals cumulative time pace delta and partial final`() {
+        // 0->500m in 120s (240 sec/km = faster than 260 avg -> -20s)
+        // 500->1000m in 140s (280 sec/km = slower than 260 avg -> +20s)
+        // 1000->1250m in 65s (260 sec/km = equal to 260 avg -> 0s)
+        val points = listOf(
+            point(0, tsMs = 0L, distMeters = 0.0, altMeters = 100.0),
+            point(1, tsMs = 120_000L, distMeters = 500.0, altMeters = 108.0),
+            point(2, tsMs = 260_000L, distMeters = 1_000.0, altMeters = 103.0),
+            point(3, tsMs = 325_000L, distMeters = 1_250.0, altMeters = 106.0),
+        )
+
+        val splits = SplitCalculator.computeIntervalSplits(
+            trackPoints = points,
+            intervalMeters = 500.0,
+            avgPaceSecPerKm = 260.0,
+        )
+        assertEquals(3, splits.size)
+
+        assertEquals(1, splits[0].intervalIndex)
+        assertEquals(0.0, splits[0].startDistanceMeters, 1e-6)
+        assertEquals(500.0, splits[0].endDistanceMeters, 1e-6)
+        assertEquals(500.0, splits[0].distanceMeters, 1e-6)
+        assertEquals(120_000L, splits[0].durationMs)
+        assertEquals(120_000L, splits[0].cumulativeDurationMs)
+        assertEquals(240.0, splits[0].paceSecPerKm!!, 1e-6)
+        assertEquals(-20.0, splits[0].paceDeltaVsAvgSecPerKm!!, 1e-6)
+        assertEquals(8.0, splits[0].elevationGainMeters, 1e-6)
+        assertEquals(0.0, splits[0].elevationLossMeters, 1e-6)
+
+        assertEquals(2, splits[1].intervalIndex)
+        assertEquals(500.0, splits[1].startDistanceMeters, 1e-6)
+        assertEquals(1_000.0, splits[1].endDistanceMeters, 1e-6)
+        assertEquals(140_000L, splits[1].durationMs)
+        assertEquals(260_000L, splits[1].cumulativeDurationMs)
+        assertEquals(280.0, splits[1].paceSecPerKm!!, 1e-6)
+        assertEquals(20.0, splits[1].paceDeltaVsAvgSecPerKm!!, 1e-6)
+        assertEquals(0.0, splits[1].elevationGainMeters, 1e-6)
+        assertEquals(5.0, splits[1].elevationLossMeters, 1e-6)
+
+        assertEquals(3, splits[2].intervalIndex)
+        assertEquals(1_000.0, splits[2].startDistanceMeters, 1e-6)
+        assertEquals(1_250.0, splits[2].endDistanceMeters, 1e-6)
+        assertEquals(250.0, splits[2].distanceMeters, 1e-6)
+        assertEquals(65_000L, splits[2].durationMs)
+        assertEquals(325_000L, splits[2].cumulativeDurationMs)
+        assertEquals(260.0, splits[2].paceSecPerKm!!, 1e-6)
+        assertEquals(0.0, splits[2].paceDeltaVsAvgSecPerKm!!, 1e-6)
+        assertEquals(3.0, splits[2].elevationGainMeters, 1e-6)
+
+        // When avgPace is unavailable/invalid, paceDeltaVsAvgSecPerKm is null
+        val noDelta = SplitCalculator.computeIntervalSplits(points, avgPaceSecPerKm = null)
+        assertTrue(noDelta.all { it.paceDeltaVsAvgSecPerKm == null })
+        val nanDelta = SplitCalculator.computeIntervalSplits(points, avgPaceSecPerKm = Double.NaN)
+        assertTrue(nanDelta.all { it.paceDeltaVsAvgSecPerKm == null })
+    }
+
+    @Test
+    fun `computeIntervalSplits handles sub-500m run pauses and fails closed on invalid inputs`() {
+        val shortRun = listOf(
+            point(0, seg = 0, tsMs = 0L, distMeters = 0.0, movingMs = 0L),
+            point(1, seg = 0, tsMs = 45_000L, distMeters = 150.0, movingMs = 45_000L),
+            point(2, seg = 0, tsMs = 105_000L, distMeters = 150.0, movingMs = 45_000L, isMoving = false),
+            point(3, seg = 1, tsMs = 305_000L, distMeters = 150.0, movingMs = 45_000L),
+            point(4, seg = 1, tsMs = 350_000L, distMeters = 300.0, movingMs = 90_000L),
+        )
+        val shortSplits = SplitCalculator.computeIntervalSplits(shortRun, 500.0, avgPaceSecPerKm = 300.0)
+        assertEquals(1, shortSplits.size)
+        assertEquals(300.0, shortSplits[0].distanceMeters, 1e-6)
+        assertEquals(90_000L, shortSplits[0].durationMs)
+        assertEquals(90_000L, shortSplits[0].cumulativeDurationMs)
+        assertEquals(300.0, shortSplits[0].paceSecPerKm!!, 1e-6)
+
+        assertTrue(SplitCalculator.computeIntervalSplits(emptyList()).isEmpty())
+        assertTrue(SplitCalculator.computeIntervalSplits(shortRun.take(1)).isEmpty())
+        assertTrue(SplitCalculator.computeIntervalSplits(shortRun, intervalMeters = 0.0).isEmpty())
+        assertTrue(SplitCalculator.computeIntervalSplits(shortRun, intervalMeters = -500.0).isEmpty())
+        assertTrue(SplitCalculator.computeIntervalSplits(shortRun, intervalMeters = Double.NaN).isEmpty())
+        assertTrue(SplitCalculator.computeIntervalSplits(shortRun, intervalMeters = Double.POSITIVE_INFINITY).isEmpty())
+        assertTrue(SplitCalculator.computeIntervalSplits(shortRun, intervalMeters = 1e-9).isEmpty())
+
+        val nanPoints = listOf(
+            point(0, tsMs = 0L, distMeters = 0.0),
+            point(1, tsMs = 10_000L, distMeters = Double.NaN),
+            point(2, tsMs = 20_000L, distMeters = Double.POSITIVE_INFINITY),
+        )
+        assertTrue(SplitCalculator.computeIntervalSplits(nanPoints).isEmpty())
+    }
 }

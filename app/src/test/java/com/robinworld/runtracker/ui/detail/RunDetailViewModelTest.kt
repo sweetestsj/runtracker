@@ -580,4 +580,68 @@ class RunDetailViewModelTest {
             store.clear()
         }
     }
+
+    @Test
+    fun `loads stored weather runBearingDeg and 500m interval splits from Room`() = runBlocking {
+        val runId = runRepository.insertRun(
+            RunEntity(
+                status = RunStatus.COMPLETED,
+                title = "Breezy 1K",
+                startedAtMs = 1_700_000_000_000L,
+                endedAtMs = 1_700_000_250_000L,
+                elapsedTimeMs = 250_000L,
+                movingTimeMs = 250_000L,
+                distanceMeters = 1_000.0,
+                avgPaceSecPerKm = 250.0,
+                weatherTempC = 16.0,
+                weatherFeelsLikeC = 14.5,
+                weatherHumidityPct = 58,
+                weatherWindSpeedKmh = 18.0,
+                weatherWindGustsKmh = 27.0,
+                weatherWindDirectionDeg = 0.0,
+                weatherCode = 2,
+            ),
+        )
+        runRepository.insertTrackPoints(
+            listOf(
+                TrackPointEntity(runId = runId, sequenceIndex = 0, timestampMs = 1_700_000_000_000L, latitude = 37.770, longitude = -122.420, cumulativeDistanceMeters = 0.0, isMoving = true),
+                TrackPointEntity(runId = runId, sequenceIndex = 1, timestampMs = 1_700_000_120_000L, latitude = 37.7745, longitude = -122.420, cumulativeDistanceMeters = 500.0, isMoving = true),
+                TrackPointEntity(runId = runId, sequenceIndex = 2, timestampMs = 1_700_000_250_000L, latitude = 37.779, longitude = -122.420, cumulativeDistanceMeters = 1_000.0, isMoving = true),
+            ),
+        )
+
+        val store = ViewModelStore()
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return RunDetailViewModel(
+                    savedStateHandle = SavedStateHandle(mapOf(RUN_DETAIL_ARG_ID to runId)),
+                    runRepository = runRepository,
+                    shoeRepository = shoeRepository,
+                    userSettingsRepository = userSettingsRepository,
+                    backupRepository = backupRepository,
+                ) as T
+            }
+        }
+        val vm = ViewModelProvider(store, factory)[RunDetailViewModel::class.java]
+        val collectScope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
+        val collector = collectScope.launch { vm.uiState.collect {} }
+        try {
+            awaitOnMain { vm.uiState.value.loadState is RunDetailLoadState.Ready }
+            val content = (vm.uiState.value.loadState as RunDetailLoadState.Ready).content
+            assertNotNull(content.weather)
+            assertEquals(16.0, content.weather!!.temperatureC, 1e-9)
+            assertEquals(18.0, content.weather.windSpeedKmh, 1e-9)
+            assertEquals(27.0, content.weather.windGustsKmh!!, 1e-9)
+            assertEquals(0.0, content.runBearingDeg!!, 1.0)
+            assertEquals(2, content.splits500m.size)
+            assertEquals(500.0, content.splits500m[0].distanceMeters, 1e-6)
+            assertEquals(120_000L, content.splits500m[0].durationMs)
+            assertEquals(250_000L, content.splits500m[1].cumulativeDurationMs)
+        } finally {
+            collector.cancel()
+            collectScope.cancel()
+            store.clear()
+        }
+    }
 }

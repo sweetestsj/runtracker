@@ -17,13 +17,18 @@ import com.robinworld.runtracker.data.prefs.DistanceUnit
 import com.robinworld.runtracker.data.prefs.UserSettingsRepository
 import com.robinworld.runtracker.data.repository.RunRepository
 import com.robinworld.runtracker.data.repository.ShoeRepository
+import com.robinworld.runtracker.data.weather.WeatherClient
 import com.robinworld.runtracker.domain.gps.GeoMath
 import com.robinworld.runtracker.domain.gps.PolylineEncoder
 import com.robinworld.runtracker.domain.gps.RawGpsFix
 import com.robinworld.runtracker.domain.tracking.RunSessionState
+import com.robinworld.runtracker.domain.weather.WeatherLoadState
+import com.robinworld.runtracker.domain.weather.WeatherSnapshot
 import com.robinworld.runtracker.ui.record.RecordViewModel
 import java.io.File
+import java.io.IOException
 import java.util.Locale
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -108,6 +113,16 @@ class RunTrackingControllerIntegrationTest {
         ): Flow<RawGpsFix> = emptyFlow()
     }
 
+    private class FakeWeatherClient : WeatherClient {
+        var handler: suspend (Double, Double) -> WeatherSnapshot? = { _, _ -> null }
+        var callCount: Int = 0
+
+        override suspend fun fetchCurrentWeather(latitude: Double, longitude: Double): WeatherSnapshot? {
+            callCount++
+            return handler(latitude, longitude)
+        }
+    }
+
     private lateinit var db: RunTrackerDatabase
     private lateinit var runRepository: RunRepository
     private lateinit var shoeRepository: ShoeRepository
@@ -118,6 +133,7 @@ class RunTrackingControllerIntegrationTest {
     private lateinit var serviceBridge: FakeRunServiceBridge
     private lateinit var fakeTts: RecordingTtsEngine
     private lateinit var voiceCueSpeaker: VoiceCueSpeaker
+    private lateinit var fakeWeatherClient: FakeWeatherClient
     private lateinit var controller: RunTrackingController
 
     private val metersPerDegLat = GeoMath.haversineDistanceMeters(0.0, 0.0, 1.0, 0.0)
@@ -154,6 +170,7 @@ class RunTrackingControllerIntegrationTest {
         serviceBridge = FakeRunServiceBridge()
         fakeTts = RecordingTtsEngine()
         voiceCueSpeaker = VoiceCueSpeaker(fakeTts, NoopAudioFocusController())
+        fakeWeatherClient = FakeWeatherClient()
         controllerScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher())
         controller = createController()
     }
@@ -166,6 +183,7 @@ class RunTrackingControllerIntegrationTest {
             voiceCueSpeaker = voiceCueSpeaker,
             runServiceBridge = serviceBridge,
             clock = clock,
+            weatherClient = fakeWeatherClient,
             scope = controllerScope,
         )
     }
@@ -668,5 +686,204 @@ class RunTrackingControllerIntegrationTest {
 
             controller.discardCurrentRun()
             runRepository.deleteRunById(staleRunId)
+        }
+
+    @Test
+    fun `finishRun delivers instant 500m splits and Loading weather then persists Loaded weather into Room`() =
+        runTest {
+            val gate = CompletableDeferred<WeatherSnapshot?>()
+            fakeWeatherClient.handler = { _, _ -> gate.await() }
+
+            controller.startNewRun()
+            val runId = controller.liveState.value.activeRunId!!
+            controller.onLocationFix(RawGpsFix(clock.currentMs, latAtNorth(0.0), baseLon, accuracyMeters = 4f, reportedSpeedMps = 4f))
+            clock.currentMs += 125_000L
+            controller.onLocationFix(RawGpsFix(clock.currentMs, latAtNorth(500.0), baseLon, accuracyMeters = 4f, reportedSpeedMps = 4f))
+            clock.currentMs += 125_000L
+            controller.onLocationFix(RawGpsFix(clock.currentMs, latAtNorth(1_000.0), baseLon, accuracyMeters = 4f, reportedSpeedMps = 4f))
+
+            // Instant deterministic baseline returns immediately with 500m splits and Loading weather
+            controller.finishRun()
+            val initialSummary = controller.liveState.value.postRunSummary!!
+            assertEquals(2, initialSummary.intervalSplits500m.size)
+            assertEquals(WeatherLoadState.Loading, initialSummary.weatherState)
+            assertEquals(0.0, initialSummary.runBearingDeg!!, 0.5)
+
+            // Resolve async weather fetch -> state updates to Loaded and persists on Save
+            val fetched = WeatherSnapshot(
+                temperatureC = 17.5,
+                feelsLikeC = 16.0,
+                humidityPct = 60,
+                windSpeedKmh = 18.0,
+                windGustsKmh = 26.0,
+                windDirectionDeg = 0.0,
+                weatherCode = 2,
+            )
+            gate.complete(fetched)
+            awaitOnMain {
+                controller.liveState.value.postRunSummary?.weatherState is WeatherLoadState.Loaded
+            }
+
+            controller.saveCompletedRun("Windy Run", RunType.EASY, null, "Headwind out")
+            val saved = runRepository.getRunById(runId)!!
+            assertEquals(17.5, saved.weatherTempC!!, 1e-9)
+            assertEquals(16.0, saved.weatherFeelsLikeC!!, 1e-9)
+            assertEquals(60, saved.weatherHumidityPct)
+            assertEquals(18.0, saved.weatherWindSpeedKmh!!, 1e-9)
+            assertEquals(26.0, saved.weatherWindGustsKmh!!, 1e-9)
+            assertEquals(0.0, saved.weatherWindDirectionDeg!!, 1e-9)
+            assertEquals(2, saved.weatherCode)
+        }
+
+    @Test
+    fun `weatherGen guard prevents stale fetch from discarded run overwriting newer run and offline throws degrade to Unavailable`() =
+        runTest {
+            val staleGate = CompletableDeferred<WeatherSnapshot?>()
+            val freshWeather = WeatherSnapshot(
+                temperatureC = 22.0,
+                windSpeedKmh = 9.0,
+                windDirectionDeg = 180.0,
+                weatherCode = 0,
+            )
+            val staleWeather = WeatherSnapshot(
+                temperatureC = 1.0,
+                windSpeedKmh = 40.0,
+                windDirectionDeg = 90.0,
+                weatherCode = 95,
+            )
+
+            // Run 1 weather hangs
+            fakeWeatherClient.handler = { _, _ -> staleGate.await() }
+            controller.startNewRun()
+            controller.onLocationFix(RawGpsFix(clock.currentMs, latAtNorth(0.0), baseLon, accuracyMeters = 4f))
+            clock.currentMs += 10_000L
+            controller.onLocationFix(RawGpsFix(clock.currentMs, latAtNorth(40.0), baseLon, accuracyMeters = 4f))
+            controller.finishRun()
+            assertEquals(WeatherLoadState.Loading, controller.liveState.value.postRunSummary?.weatherState)
+            controller.discardCurrentRun()
+
+            // Run 2 finishes with fresh weather
+            fakeWeatherClient.handler = { _, _ -> freshWeather }
+            controller.startNewRun()
+            clock.currentMs += 10_000L
+            controller.onLocationFix(RawGpsFix(clock.currentMs, latAtNorth(0.0), baseLon, accuracyMeters = 4f))
+            clock.currentMs += 10_000L
+            controller.onLocationFix(RawGpsFix(clock.currentMs, latAtNorth(40.0), baseLon, accuracyMeters = 4f))
+            controller.finishRun()
+            awaitOnMain {
+                controller.liveState.value.postRunSummary?.weatherState == WeatherLoadState.Loaded(freshWeather)
+            }
+
+            // Now release stale Run 1 response -> MUST NOT overwrite Run 2's weather!
+            staleGate.complete(staleWeather)
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertEquals(
+                WeatherLoadState.Loaded(freshWeather),
+                controller.liveState.value.postRunSummary?.weatherState,
+            )
+            controller.discardCurrentRun()
+
+            // Offline exception degrades cleanly to Unavailable and saves with null weather
+            fakeWeatherClient.handler = { _, _ -> throw IOException("offline") }
+            controller.startNewRun()
+            val run3Id = controller.liveState.value.activeRunId!!
+            clock.currentMs += 10_000L
+            controller.onLocationFix(RawGpsFix(clock.currentMs, latAtNorth(0.0), baseLon, accuracyMeters = 4f))
+            clock.currentMs += 10_000L
+            controller.onLocationFix(RawGpsFix(clock.currentMs, latAtNorth(40.0), baseLon, accuracyMeters = 4f))
+            controller.finishRun()
+            awaitOnMain {
+                controller.liveState.value.postRunSummary?.weatherState == WeatherLoadState.Unavailable
+            }
+            controller.saveCompletedRun("Offline Run", RunType.EASY, null, "")
+            val savedOffline = runRepository.getRunById(run3Id)!!
+            assertNull(savedOffline.weatherTempC)
+            assertNull(savedOffline.weatherCode)
+        }
+
+    @Test
+    fun `overlapping Finish Discard Start Finish on concurrent dispatcher never cancels or overwrites Run 2 weather`() =
+        runTest {
+            val concurrentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val concurrentWeatherClient = FakeWeatherClient()
+            val concurrentController = RunTrackingController(
+                runRepository = runRepository,
+                shoeRepository = shoeRepository,
+                userSettingsRepository = userSettingsRepository,
+                voiceCueSpeaker = voiceCueSpeaker,
+                runServiceBridge = serviceBridge,
+                clock = clock,
+                weatherClient = concurrentWeatherClient,
+                scope = concurrentScope,
+            )
+            try {
+                val run1Started = CompletableDeferred<Unit>()
+                val run1Release = CompletableDeferred<Unit>()
+                val run2Started = CompletableDeferred<Unit>()
+                val run2Release = CompletableDeferred<Unit>()
+                val run1Weather = WeatherSnapshot(temperatureC = 2.0, windSpeedKmh = 35.0, windDirectionDeg = 90.0, weatherCode = 95)
+                val run2Weather = WeatherSnapshot(temperatureC = 20.0, windSpeedKmh = 10.0, windDirectionDeg = 180.0, weatherCode = 1)
+                val fetchIndex = java.util.concurrent.atomic.AtomicInteger(0)
+                val run2Cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+                val run1Cancelled = CompletableDeferred<Unit>()
+
+                concurrentWeatherClient.handler = { _, _ ->
+                    val current = fetchIndex.incrementAndGet()
+                    if (current == 1) {
+                        run1Started.complete(Unit)
+                        try {
+                            run1Release.await()
+                            run1Weather
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            run1Cancelled.complete(Unit)
+                            throw ce
+                        }
+                    } else {
+                        run2Started.complete(Unit)
+                        try {
+                            run2Release.await()
+                            run2Weather
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            run2Cancelled.set(true)
+                            throw ce
+                        }
+                    }
+                }
+
+                // Finish Run 1 -> weather job 1 starts and blocks
+                concurrentController.startNewRun()
+                concurrentController.onLocationFix(RawGpsFix(clock.currentMs, latAtNorth(0.0), baseLon, accuracyMeters = 4f))
+                clock.currentMs += 10_000L
+                concurrentController.onLocationFix(RawGpsFix(clock.currentMs, latAtNorth(40.0), baseLon, accuracyMeters = 4f))
+                concurrentController.finishRun()
+                run1Started.await()
+
+                // Discard Run 1 (must cancel job 1), start & finish Run 2 (must register & start job 2)
+                concurrentController.discardCurrentRun()
+                run1Cancelled.await()
+                concurrentController.startNewRun()
+                val run2Id = concurrentController.liveState.value.activeRunId!!
+                clock.currentMs += 10_000L
+                concurrentController.onLocationFix(RawGpsFix(clock.currentMs, latAtNorth(0.0), baseLon, accuracyMeters = 4f))
+                clock.currentMs += 10_000L
+                concurrentController.onLocationFix(RawGpsFix(clock.currentMs, latAtNorth(40.0), baseLon, accuracyMeters = 4f))
+                concurrentController.finishRun()
+                run2Started.await()
+
+                // Release Run 1 first, then Run 2: Run 2 MUST NOT be cancelled or overwritten
+                run1Release.complete(Unit)
+                assertFalse("Expected Run 2 fetch to remain active", run2Cancelled.get())
+                run2Release.complete(Unit)
+
+                awaitOnMain {
+                    concurrentController.liveState.value.postRunSummary?.weatherState == WeatherLoadState.Loaded(run2Weather)
+                }
+                concurrentController.saveCompletedRun("Run 2 Sunny", RunType.EASY, null, "")
+                val savedRun2 = runRepository.getRunById(run2Id)!!
+                assertEquals(20.0, savedRun2.weatherTempC!!, 1e-9)
+                assertEquals(1, savedRun2.weatherCode)
+            } finally {
+                concurrentScope.cancel()
+            }
         }
 }

@@ -11,22 +11,31 @@ import com.robinworld.runtracker.data.prefs.UserSettingsMapper
 import com.robinworld.runtracker.data.prefs.UserSettingsRepository
 import com.robinworld.runtracker.data.repository.RunRepository
 import com.robinworld.runtracker.data.repository.ShoeRepository
+import com.robinworld.runtracker.data.weather.WeatherClient
 import com.robinworld.runtracker.di.ApplicationScope
 import com.robinworld.runtracker.domain.gps.FilteredTrackPoint
 import com.robinworld.runtracker.domain.gps.GeoMath
 import com.robinworld.runtracker.domain.gps.LatLon
 import com.robinworld.runtracker.domain.gps.RawGpsFix
 import com.robinworld.runtracker.domain.gps.RoutePoint
+import com.robinworld.runtracker.domain.metrics.IntervalSplit
+import com.robinworld.runtracker.domain.metrics.SplitCalculator
 import com.robinworld.runtracker.domain.tracking.RunFormatters
 import com.robinworld.runtracker.domain.tracking.RunSessionEngine
 import com.robinworld.runtracker.domain.tracking.RunSessionSnapshot
 import com.robinworld.runtracker.domain.tracking.RunSessionState
 import com.robinworld.runtracker.domain.tracking.RunSessionSummary
 import com.robinworld.runtracker.domain.tracking.SessionCue
+import com.robinworld.runtracker.domain.weather.WeatherLoadState
+import com.robinworld.runtracker.domain.weather.WindEffectCalculator
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -76,6 +85,9 @@ data class PostRunSummaryUiState(
     val selectedShoeId: Long?,
     val newPrs: List<NewPrUiModel>,
     val summary: RunSessionSummary,
+    val intervalSplits500m: List<IntervalSplit> = emptyList(),
+    val weatherState: WeatherLoadState = WeatherLoadState.Idle,
+    val runBearingDeg: Double? = null,
 )
 
 data class LiveRunUiState(
@@ -110,6 +122,7 @@ class RunTrackingController @Inject constructor(
     private val voiceCueSpeaker: VoiceCueSpeaker,
     private val runServiceBridge: RunServiceBridge,
     private val clock: Clock,
+    private val weatherClient: WeatherClient,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
     private val sessionMutex = Mutex()
@@ -117,6 +130,8 @@ class RunTrackingController @Inject constructor(
     private val engine = RunSessionEngine()
 
     private var sessionGen: Long = 0L
+    private val weatherGen = AtomicLong(0L)
+    private val weatherFetchJobRef = AtomicReference<Job?>(null)
     private var lastFlushAtMs: Long = 0L
     private var activeRunEntity: RunEntity? = null
     private var hasExplicitShoeSelection: Boolean = false
@@ -185,6 +200,7 @@ class RunTrackingController @Inject constructor(
                 return
             }
             val gen = ++sessionGen
+            cancelWeatherFetchLocked()
             val nowMs = clock.nowMs()
             val resolvedShoeId = when {
                 shoeId != null -> shoeId
@@ -235,6 +251,7 @@ class RunTrackingController @Inject constructor(
                 return
             }
             val gen = ++sessionGen
+            cancelWeatherFetchLocked()
             val run = runRepository.getRunById(runId)
             if (run == null || gen != sessionGen) {
                 _liveState.update { it.copy(recoverableRun = null) }
@@ -302,7 +319,7 @@ class RunTrackingController @Inject constructor(
     }
 
     suspend fun finishRecoveredRun(runId: Long) {
-        sessionMutex.withLock {
+        val weatherJob = sessionMutex.withLock {
             if (engine.state() != RunSessionState.IDLE || _liveState.value.postRunSummary != null) {
                 return
             }
@@ -346,6 +363,22 @@ class RunTrackingController @Inject constructor(
                 overrideShoeId = run.shoeId,
             )
             val newPrs = detectNewPrs(summary)
+            val weatherCoord = pickWeatherCoordinate(summary)
+            val initialWeatherState = if (weatherCoord != null) {
+                WeatherLoadState.Loading
+            } else {
+                WeatherLoadState.Unavailable
+            }
+            val nextJob = if (weatherCoord != null) {
+                prepareWeatherFetchLocked(
+                    expectedSessionGen = gen,
+                    runId = run.id,
+                    coordinate = weatherCoord,
+                )
+            } else {
+                cancelWeatherFetchLocked()
+                null
+            }
 
             _liveState.update {
                 it.copy(
@@ -354,16 +387,19 @@ class RunTrackingController @Inject constructor(
                     snapshot = finishResult.snapshot,
                     selectedShoeId = run.shoeId,
                     recoverableRun = null,
-                    postRunSummary = buildPostRunSummary(summary, run.shoeId, newPrs),
+                    postRunSummary = buildPostRunSummary(summary, run.shoeId, newPrs, initialWeatherState),
                     isBusy = false,
                 )
             }
+            nextJob
         }
+        weatherJob?.start()
     }
 
     suspend fun discardRecoveredRun(runId: Long) {
         sessionMutex.withLock {
             ++sessionGen
+            cancelWeatherFetchLocked()
             flushMutex.withLock {
                 runRepository.deleteRunById(runId)
             }
@@ -472,7 +508,7 @@ class RunTrackingController @Inject constructor(
     }
 
     suspend fun finishRun() {
-        sessionMutex.withLock {
+        val weatherJob = sessionMutex.withLock {
             val state = engine.state()
             if (state != RunSessionState.RECORDING &&
                 state != RunSessionState.PAUSED &&
@@ -491,16 +527,34 @@ class RunTrackingController @Inject constructor(
             flushLocked(expectedGen = gen, nowMs = nowMs, overrideStatus = RunStatus.PAUSED)
             val newPrs = detectNewPrs(summary)
             val shoeId = _liveState.value.selectedShoeId
+            val weatherCoord = pickWeatherCoordinate(summary)
+            val initialWeatherState = if (weatherCoord != null) {
+                WeatherLoadState.Loading
+            } else {
+                WeatherLoadState.Unavailable
+            }
+            val nextJob = if (weatherCoord != null) {
+                prepareWeatherFetchLocked(
+                    expectedSessionGen = gen,
+                    runId = summary.runId,
+                    coordinate = weatherCoord,
+                )
+            } else {
+                cancelWeatherFetchLocked()
+                null
+            }
 
             _liveState.update {
                 it.copy(
                     sessionState = RunSessionState.FINISHED,
                     snapshot = result.snapshot,
-                    postRunSummary = buildPostRunSummary(summary, shoeId, newPrs),
+                    postRunSummary = buildPostRunSummary(summary, shoeId, newPrs, initialWeatherState),
                     isBusy = false,
                 )
             }
+            nextJob
         }
+        weatherJob?.start()
     }
 
     suspend fun saveCompletedRun(
@@ -513,7 +567,9 @@ class RunTrackingController @Inject constructor(
             val postRun = _liveState.value.postRunSummary ?: return
             val summary = postRun.summary
             ++sessionGen
+            cancelWeatherFetchLocked()
 
+            val loadedWeather = (postRun.weatherState as? WeatherLoadState.Loaded)?.snapshot
             val cleanTitle = title.trim().ifBlank { postRun.defaultTitle }
             val cleanNotes = notes.trim()
             val completedRun = RunEntity(
@@ -534,6 +590,13 @@ class RunTrackingController @Inject constructor(
                 rtss = summary.rtss,
                 shoeId = shoeId,
                 encodedPolyline = summary.encodedPolyline,
+                weatherTempC = loadedWeather?.temperatureC,
+                weatherFeelsLikeC = loadedWeather?.feelsLikeC,
+                weatherHumidityPct = loadedWeather?.humidityPct,
+                weatherWindSpeedKmh = loadedWeather?.windSpeedKmh,
+                weatherWindGustsKmh = loadedWeather?.windGustsKmh,
+                weatherWindDirectionDeg = loadedWeather?.windDirectionDeg,
+                weatherCode = loadedWeather?.weatherCode,
             )
 
             val splitEntities = summary.allSplits.map { split ->
@@ -590,6 +653,7 @@ class RunTrackingController @Inject constructor(
         sessionMutex.withLock {
             val runId = _liveState.value.activeRunId ?: _liveState.value.postRunSummary?.runId
             ++sessionGen
+            cancelWeatherFetchLocked()
             runServiceBridge.stopTrackingService()
             activeRunEntity = null
             val resetSnapshot = engine.reset()
@@ -789,10 +853,82 @@ class RunTrackingController @Inject constructor(
         }
     }
 
+    private fun pickWeatherCoordinate(summary: RunSessionSummary): LatLon? {
+        val valid = summary.trackPoints.filter { GeoMath.isValidCoordinate(it.latitude, it.longitude) }
+        val point = valid.lastOrNull() ?: valid.firstOrNull() ?: return null
+        return LatLon(point.latitude, point.longitude)
+    }
+
+    private fun computeRunBearing(summary: RunSessionSummary): Double? {
+        val valid = summary.trackPoints.filter { GeoMath.isValidCoordinate(it.latitude, it.longitude) }
+        if (valid.size < 2) return null
+        val start = valid.first()
+        val end = valid.last()
+        return WindEffectCalculator.computeRunBearingDeg(
+            startLat = start.latitude,
+            startLon = start.longitude,
+            endLat = end.latitude,
+            endLon = end.longitude,
+        )
+    }
+
+    private fun cancelWeatherFetchLocked() {
+        weatherGen.incrementAndGet()
+        weatherFetchJobRef.getAndSet(null)?.cancel()
+    }
+
+    /**
+     * Registers and swaps the weather fetch coroutine strictly while [sessionMutex] is held
+     * using [CoroutineStart.LAZY] so:
+     * 1. A preempted earlier run can never overwrite or cancel a newer run's active job.
+     * 2. Starting the job outside the lock cannot deadlock on `UnconfinedTestDispatcher`.
+     */
+    private fun prepareWeatherFetchLocked(
+        expectedSessionGen: Long,
+        runId: Long,
+        coordinate: LatLon,
+    ): Job {
+        val expectedWeatherGen = weatherGen.incrementAndGet()
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            if (weatherGen.get() != expectedWeatherGen) return@launch
+            val snapshot = try {
+                weatherClient.fetchCurrentWeather(
+                    coordinate.latitude,
+                    coordinate.longitude,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+            val nextState = if (snapshot != null) {
+                WeatherLoadState.Loaded(snapshot)
+            } else {
+                WeatherLoadState.Unavailable
+            }
+            sessionMutex.withLock {
+                if (expectedSessionGen != sessionGen || expectedWeatherGen != weatherGen.get()) {
+                    return@withLock
+                }
+                _liveState.update { state ->
+                    val postRun = state.postRunSummary
+                    if (postRun == null || postRun.runId != runId) {
+                        state
+                    } else {
+                        state.copy(postRunSummary = postRun.copy(weatherState = nextState))
+                    }
+                }
+            }
+        }
+        weatherFetchJobRef.getAndSet(job)?.cancel()
+        return job
+    }
+
     private fun buildPostRunSummary(
         summary: RunSessionSummary,
         shoeId: Long?,
         newPrs: List<NewPrUiModel>,
+        weatherState: WeatherLoadState,
     ): PostRunSummaryUiState {
         return PostRunSummaryUiState(
             runId = summary.runId,
@@ -812,6 +948,13 @@ class RunTrackingController @Inject constructor(
             selectedShoeId = shoeId,
             newPrs = newPrs,
             summary = summary,
+            intervalSplits500m = SplitCalculator.computeIntervalSplits(
+                trackPoints = summary.trackPoints,
+                intervalMeters = SplitCalculator.DEFAULT_INTERVAL_METERS,
+                avgPaceSecPerKm = summary.avgPaceSecPerKm,
+            ),
+            weatherState = weatherState,
+            runBearingDeg = computeRunBearing(summary),
         )
     }
 
