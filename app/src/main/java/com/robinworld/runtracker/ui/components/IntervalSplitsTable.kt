@@ -26,8 +26,8 @@ import com.robinworld.runtracker.domain.metrics.UnitFormatter
 
 private val FasterGreenLight = Color(0xFF1B8A4E)
 private val FasterGreenDark = Color(0xFF66BB6A)
-private val SlowerRedLight = Color(0xFFC62828)
-private val SlowerRedDark = Color(0xFFEF5350)
+private val SlowerAmberLight = Color(0xFFC75B00)
+private val SlowerAmberDark = Color(0xFFFFB74D)
 
 @Composable
 fun IntervalSplitsCard(
@@ -80,7 +80,7 @@ fun IntervalSplitsTableContent(
 
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val fasterColor = if (isDark) FasterGreenDark else FasterGreenLight
-    val slowerColor = if (isDark) SlowerRedDark else SlowerRedLight
+    val slowerColor = if (isDark) SlowerAmberDark else SlowerAmberLight
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -136,11 +136,11 @@ fun IntervalSplitsTableContent(
 
         splits.forEach { split ->
             val delta = split.paceDeltaVsAvgSecPerKm
+            val roundedDeltaSec = UnitFormatter.roundedPaceDeltaSeconds(delta, unit)
             val deltaColor = when {
-                delta == null || !delta.isFinite() -> MaterialTheme.colorScheme.onSurfaceVariant
-                delta <= -0.5 -> fasterColor
-                delta >= 0.5 -> slowerColor
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                roundedDeltaSec == null || roundedDeltaSec == 0L -> MaterialTheme.colorScheme.onSurfaceVariant
+                roundedDeltaSec < 0L -> fasterColor
+                else -> slowerColor
             }
 
             Row(

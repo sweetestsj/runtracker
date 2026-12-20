@@ -34,6 +34,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -318,7 +319,7 @@ class RunTrackingController @Inject constructor(
     }
 
     suspend fun finishRecoveredRun(runId: Long) {
-        val weatherRequest = sessionMutex.withLock {
+        val weatherJob = sessionMutex.withLock {
             if (engine.state() != RunSessionState.IDLE || _liveState.value.postRunSummary != null) {
                 return
             }
@@ -368,14 +369,15 @@ class RunTrackingController @Inject constructor(
             } else {
                 WeatherLoadState.Unavailable
             }
-            cancelWeatherFetchLocked()
-            val nextRequest = weatherCoord?.let { coord ->
-                WeatherFetchRequest(
+            val nextJob = if (weatherCoord != null) {
+                prepareWeatherFetchLocked(
                     expectedSessionGen = gen,
-                    expectedWeatherGen = weatherGen.incrementAndGet(),
                     runId = run.id,
-                    coordinate = coord,
+                    coordinate = weatherCoord,
                 )
+            } else {
+                cancelWeatherFetchLocked()
+                null
             }
 
             _liveState.update {
@@ -389,11 +391,9 @@ class RunTrackingController @Inject constructor(
                     isBusy = false,
                 )
             }
-            nextRequest
+            nextJob
         }
-        if (weatherRequest != null) {
-            launchWeatherFetch(weatherRequest)
-        }
+        weatherJob?.start()
     }
 
     suspend fun discardRecoveredRun(runId: Long) {
@@ -508,7 +508,7 @@ class RunTrackingController @Inject constructor(
     }
 
     suspend fun finishRun() {
-        val weatherRequest = sessionMutex.withLock {
+        val weatherJob = sessionMutex.withLock {
             val state = engine.state()
             if (state != RunSessionState.RECORDING &&
                 state != RunSessionState.PAUSED &&
@@ -533,14 +533,15 @@ class RunTrackingController @Inject constructor(
             } else {
                 WeatherLoadState.Unavailable
             }
-            cancelWeatherFetchLocked()
-            val nextRequest = weatherCoord?.let { coord ->
-                WeatherFetchRequest(
+            val nextJob = if (weatherCoord != null) {
+                prepareWeatherFetchLocked(
                     expectedSessionGen = gen,
-                    expectedWeatherGen = weatherGen.incrementAndGet(),
                     runId = summary.runId,
-                    coordinate = coord,
+                    coordinate = weatherCoord,
                 )
+            } else {
+                cancelWeatherFetchLocked()
+                null
             }
 
             _liveState.update {
@@ -551,11 +552,9 @@ class RunTrackingController @Inject constructor(
                     isBusy = false,
                 )
             }
-            nextRequest
+            nextJob
         }
-        if (weatherRequest != null) {
-            launchWeatherFetch(weatherRequest)
-        }
+        weatherJob?.start()
     }
 
     suspend fun saveCompletedRun(
@@ -873,26 +872,29 @@ class RunTrackingController @Inject constructor(
         )
     }
 
-    private data class WeatherFetchRequest(
-        val expectedSessionGen: Long,
-        val expectedWeatherGen: Long,
-        val runId: Long,
-        val coordinate: LatLon,
-    )
-
     private fun cancelWeatherFetchLocked() {
         weatherGen.incrementAndGet()
         weatherFetchJobRef.getAndSet(null)?.cancel()
     }
 
-    private fun launchWeatherFetch(request: WeatherFetchRequest) {
-        if (weatherGen.get() != request.expectedWeatherGen) return
-        val job = scope.launch {
-            if (weatherGen.get() != request.expectedWeatherGen) return@launch
+    /**
+     * Registers and swaps the weather fetch coroutine strictly while [sessionMutex] is held
+     * using [CoroutineStart.LAZY] so:
+     * 1. A preempted earlier run can never overwrite or cancel a newer run's active job.
+     * 2. Starting the job outside the lock cannot deadlock on `UnconfinedTestDispatcher`.
+     */
+    private fun prepareWeatherFetchLocked(
+        expectedSessionGen: Long,
+        runId: Long,
+        coordinate: LatLon,
+    ): Job {
+        val expectedWeatherGen = weatherGen.incrementAndGet()
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            if (weatherGen.get() != expectedWeatherGen) return@launch
             val snapshot = try {
                 weatherClient.fetchCurrentWeather(
-                    request.coordinate.latitude,
-                    request.coordinate.longitude,
+                    coordinate.latitude,
+                    coordinate.longitude,
                 )
             } catch (ce: CancellationException) {
                 throw ce
@@ -905,14 +907,12 @@ class RunTrackingController @Inject constructor(
                 WeatherLoadState.Unavailable
             }
             sessionMutex.withLock {
-                if (request.expectedSessionGen != sessionGen ||
-                    request.expectedWeatherGen != weatherGen.get()
-                ) {
+                if (expectedSessionGen != sessionGen || expectedWeatherGen != weatherGen.get()) {
                     return@withLock
                 }
                 _liveState.update { state ->
                     val postRun = state.postRunSummary
-                    if (postRun == null || postRun.runId != request.runId) {
+                    if (postRun == null || postRun.runId != runId) {
                         state
                     } else {
                         state.copy(postRunSummary = postRun.copy(weatherState = nextState))
@@ -920,12 +920,8 @@ class RunTrackingController @Inject constructor(
                 }
             }
         }
-        val prev = weatherFetchJobRef.getAndSet(job)
-        prev?.cancel()
-        if (weatherGen.get() != request.expectedWeatherGen) {
-            weatherFetchJobRef.compareAndSet(job, null)
-            job.cancel()
-        }
+        weatherFetchJobRef.getAndSet(job)?.cancel()
+        return job
     }
 
     private fun buildPostRunSummary(

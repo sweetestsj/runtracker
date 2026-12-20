@@ -6,7 +6,9 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.SocketException
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -28,6 +30,7 @@ class OpenMeteoWeatherClientTest {
     private val requestCount = AtomicInteger(0)
     private val responseStatus = AtomicInteger(200)
     private val responseBody = AtomicReference<String>("")
+    private val responseDelayLatch = AtomicReference<CountDownLatch?>(null)
 
     @Before
     fun setUp() {
@@ -49,6 +52,7 @@ class OpenMeteoWeatherClientTest {
                         val line = reader.readLine()
                         if (line.isNullOrEmpty()) break
                     }
+                    responseDelayLatch.get()?.await(2, TimeUnit.SECONDS)
                     val status = responseStatus.get()
                     val reason = if (status == 200) "OK" else "Error"
                     val bodyBytes = responseBody.get().toByteArray(StandardCharsets.UTF_8)
@@ -56,10 +60,12 @@ class OpenMeteoWeatherClientTest {
                         "Content-Type: application/json\r\n" +
                         "Content-Length: ${bodyBytes.size}\r\n" +
                         "Connection: close\r\n\r\n"
-                    val out = client.getOutputStream()
-                    out.write(headers.toByteArray(StandardCharsets.UTF_8))
-                    out.write(bodyBytes)
-                    out.flush()
+                    runCatching {
+                        val out = client.getOutputStream()
+                        out.write(headers.toByteArray(StandardCharsets.UTF_8))
+                        out.write(bodyBytes)
+                        out.flush()
+                    }
                 }
             }
         }
@@ -68,6 +74,7 @@ class OpenMeteoWeatherClientTest {
     @After
     fun tearDown() {
         running.set(false)
+        responseDelayLatch.getAndSet(null)?.countDown()
         runCatching { serverSocket.close() }
         executor.shutdownNow()
     }
@@ -127,6 +134,11 @@ class OpenMeteoWeatherClientTest {
         assertNull(client.fetchCurrentWeather(Double.NaN, -122.0))
         assertEquals(0, requestCount.get())
 
+        // HTTP 429 Too Many Requests
+        responseStatus.set(429)
+        responseBody.set("rate limited")
+        assertNull(client.fetchCurrentWeather(37.77, -122.42))
+
         // HTTP 500
         responseStatus.set(500)
         responseBody.set("error")
@@ -141,5 +153,27 @@ class OpenMeteoWeatherClientTest {
         responseStatus.set(200)
         responseBody.set(" ".repeat(OpenMeteoWeatherClient.MAX_RESPONSE_BYTES + 100))
         assertNull(client.fetchCurrentWeather(37.77, -122.42))
+    }
+
+    @Test
+    fun `read timeout fails closed to null without throwing`() = runTest {
+        val gate = CountDownLatch(1)
+        responseDelayLatch.set(gate)
+        responseStatus.set(200)
+        responseBody.set(
+            """{"current":{"temperature_2m":18.0,"wind_speed_10m":10.0,"wind_direction_10m":90.0,"weather_code":0}}""",
+        )
+
+        val timeoutClient = OpenMeteoWeatherClient(
+            baseUrl = baseUrl(),
+            connectTimeoutMs = 500,
+            readTimeoutMs = 100,
+        )
+        try {
+            assertNull(timeoutClient.fetchCurrentWeather(37.77, -122.42))
+        } finally {
+            gate.countDown()
+            responseDelayLatch.set(null)
+        }
     }
 }

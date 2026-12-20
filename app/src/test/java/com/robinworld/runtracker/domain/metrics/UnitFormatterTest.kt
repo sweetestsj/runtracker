@@ -98,6 +98,18 @@ class UnitFormatterTest {
         assertEquals("--", UnitFormatter.formatPaceDelta(null, DistanceUnit.KM))
         assertEquals("--", UnitFormatter.formatPaceDelta(Double.NaN, DistanceUnit.MILE))
 
+        // Rounding-to-display parity between roundedPaceDeltaSeconds (color) and formatPaceDelta (text)
+        assertEquals(0L, UnitFormatter.roundedPaceDeltaSeconds(-0.5, DistanceUnit.KM))
+        assertEquals("0:00", UnitFormatter.formatPaceDelta(-0.5, DistanceUnit.KM))
+        assertEquals(1L, UnitFormatter.roundedPaceDeltaSeconds(0.5, DistanceUnit.KM))
+        assertEquals("+0:01", UnitFormatter.formatPaceDelta(0.5, DistanceUnit.KM))
+        assertEquals(-1L, UnitFormatter.roundedPaceDeltaSeconds(-0.35, DistanceUnit.MILE))
+        assertEquals("-0:01", UnitFormatter.formatPaceDelta(-0.35, DistanceUnit.MILE))
+        assertEquals(1L, UnitFormatter.roundedPaceDeltaSeconds(0.35, DistanceUnit.MILE))
+        assertEquals("+0:01", UnitFormatter.formatPaceDelta(0.35, DistanceUnit.MILE))
+        assertNull(UnitFormatter.roundedPaceDeltaSeconds(null, DistanceUnit.KM))
+        assertNull(UnitFormatter.roundedPaceDeltaSeconds(Double.POSITIVE_INFINITY, DistanceUnit.MILE))
+
         assertEquals("0m", UnitFormatter.formatCompactElevationDelta(0.2, 0.1, DistanceUnit.KM))
         assertEquals("+5m", UnitFormatter.formatCompactElevationDelta(5.0, 0.2, DistanceUnit.KM))
         assertEquals("-3m", UnitFormatter.formatCompactElevationDelta(0.0, 3.0, DistanceUnit.KM))

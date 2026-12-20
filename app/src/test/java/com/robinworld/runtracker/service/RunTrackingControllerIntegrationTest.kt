@@ -800,4 +800,90 @@ class RunTrackingControllerIntegrationTest {
             assertNull(savedOffline.weatherTempC)
             assertNull(savedOffline.weatherCode)
         }
+
+    @Test
+    fun `overlapping Finish Discard Start Finish on concurrent dispatcher never cancels or overwrites Run 2 weather`() =
+        runTest {
+            val concurrentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val concurrentWeatherClient = FakeWeatherClient()
+            val concurrentController = RunTrackingController(
+                runRepository = runRepository,
+                shoeRepository = shoeRepository,
+                userSettingsRepository = userSettingsRepository,
+                voiceCueSpeaker = voiceCueSpeaker,
+                runServiceBridge = serviceBridge,
+                clock = clock,
+                weatherClient = concurrentWeatherClient,
+                scope = concurrentScope,
+            )
+            try {
+                val run1Started = CompletableDeferred<Unit>()
+                val run1Release = CompletableDeferred<Unit>()
+                val run2Started = CompletableDeferred<Unit>()
+                val run2Release = CompletableDeferred<Unit>()
+                val run1Weather = WeatherSnapshot(temperatureC = 2.0, windSpeedKmh = 35.0, windDirectionDeg = 90.0, weatherCode = 95)
+                val run2Weather = WeatherSnapshot(temperatureC = 20.0, windSpeedKmh = 10.0, windDirectionDeg = 180.0, weatherCode = 1)
+                val fetchIndex = java.util.concurrent.atomic.AtomicInteger(0)
+                val run2Cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+                val run1Cancelled = CompletableDeferred<Unit>()
+
+                concurrentWeatherClient.handler = { _, _ ->
+                    val current = fetchIndex.incrementAndGet()
+                    if (current == 1) {
+                        run1Started.complete(Unit)
+                        try {
+                            run1Release.await()
+                            run1Weather
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            run1Cancelled.complete(Unit)
+                            throw ce
+                        }
+                    } else {
+                        run2Started.complete(Unit)
+                        try {
+                            run2Release.await()
+                            run2Weather
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            run2Cancelled.set(true)
+                            throw ce
+                        }
+                    }
+                }
+
+                // Finish Run 1 -> weather job 1 starts and blocks
+                concurrentController.startNewRun()
+                concurrentController.onLocationFix(RawGpsFix(clock.currentMs, latAtNorth(0.0), baseLon, accuracyMeters = 4f))
+                clock.currentMs += 10_000L
+                concurrentController.onLocationFix(RawGpsFix(clock.currentMs, latAtNorth(40.0), baseLon, accuracyMeters = 4f))
+                concurrentController.finishRun()
+                run1Started.await()
+
+                // Discard Run 1 (must cancel job 1), start & finish Run 2 (must register & start job 2)
+                concurrentController.discardCurrentRun()
+                run1Cancelled.await()
+                concurrentController.startNewRun()
+                val run2Id = concurrentController.liveState.value.activeRunId!!
+                clock.currentMs += 10_000L
+                concurrentController.onLocationFix(RawGpsFix(clock.currentMs, latAtNorth(0.0), baseLon, accuracyMeters = 4f))
+                clock.currentMs += 10_000L
+                concurrentController.onLocationFix(RawGpsFix(clock.currentMs, latAtNorth(40.0), baseLon, accuracyMeters = 4f))
+                concurrentController.finishRun()
+                run2Started.await()
+
+                // Release Run 1 first, then Run 2: Run 2 MUST NOT be cancelled or overwritten
+                run1Release.complete(Unit)
+                assertFalse("Expected Run 2 fetch to remain active", run2Cancelled.get())
+                run2Release.complete(Unit)
+
+                awaitOnMain {
+                    concurrentController.liveState.value.postRunSummary?.weatherState == WeatherLoadState.Loaded(run2Weather)
+                }
+                concurrentController.saveCompletedRun("Run 2 Sunny", RunType.EASY, null, "")
+                val savedRun2 = runRepository.getRunById(run2Id)!!
+                assertEquals(20.0, savedRun2.weatherTempC!!, 1e-9)
+                assertEquals(1, savedRun2.weatherCode)
+            } finally {
+                concurrentScope.cancel()
+            }
+        }
 }

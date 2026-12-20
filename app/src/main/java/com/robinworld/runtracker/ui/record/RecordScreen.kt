@@ -74,6 +74,7 @@ import com.robinworld.runtracker.data.db.ShoeEntity
 import com.robinworld.runtracker.data.prefs.CueTriggerMode
 import com.robinworld.runtracker.data.prefs.DistanceUnit
 import com.robinworld.runtracker.data.prefs.UserSettings
+import com.robinworld.runtracker.domain.metrics.UnitFormatter
 import com.robinworld.runtracker.domain.tracking.RunFormatters
 import com.robinworld.runtracker.domain.tracking.RunSessionState
 import com.robinworld.runtracker.domain.weather.WeatherLoadState
@@ -783,9 +784,7 @@ private fun PostRunSaveView(
                     )
                     SecondaryMetricWithInfo(
                         label = "rTSS",
-                        value = postRun.rtss?.let {
-                            String.format(Locale.ROOT, "%.0f", it)
-                        } ?: "--",
+                        value = UnitFormatter.formatRtss(postRun.rtss),
                         testTag = "post_run_rtss",
                         infoTestTag = "post_run_rtss_info_btn",
                         onInfoClick = { activeMetricInfo = MetricInfoType.RTSS },

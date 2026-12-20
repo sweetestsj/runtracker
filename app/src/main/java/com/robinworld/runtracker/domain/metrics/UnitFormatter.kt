@@ -167,14 +167,18 @@ object UnitFormatter {
         }
     }
 
-    fun formatPaceDelta(deltaSecPerKm: Double?, unit: DistanceUnit): String {
-        if (deltaSecPerKm == null || !deltaSecPerKm.isFinite()) return "--"
+    fun roundedPaceDeltaSeconds(deltaSecPerKm: Double?, unit: DistanceUnit): Long? {
+        if (deltaSecPerKm == null || !deltaSecPerKm.isFinite()) return null
         val unitDelta = when (unit) {
             DistanceUnit.KM -> deltaSecPerKm
             DistanceUnit.MILE -> deltaSecPerKm * (GeoMath.METERS_PER_MILE / GeoMath.METERS_PER_KM)
         }
-        if (!unitDelta.isFinite()) return "--"
-        val roundedSec = unitDelta.roundToLong()
+        if (!unitDelta.isFinite()) return null
+        return unitDelta.roundToLong()
+    }
+
+    fun formatPaceDelta(deltaSecPerKm: Double?, unit: DistanceUnit): String {
+        val roundedSec = roundedPaceDeltaSeconds(deltaSecPerKm, unit) ?: return "--"
         if (roundedSec == 0L) return "0:00"
         val sign = if (roundedSec < 0L) "-" else "+"
         val absSec = kotlin.math.abs(roundedSec)
