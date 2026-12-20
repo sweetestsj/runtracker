@@ -15,17 +15,22 @@ import com.robinworld.runtracker.data.db.RunStatus
 import com.robinworld.runtracker.data.db.RunType
 import com.robinworld.runtracker.data.db.ShoeEntity
 import com.robinworld.runtracker.data.db.TrackPointEntity
+import com.robinworld.runtracker.data.map.MapTileLoader
+import com.robinworld.runtracker.data.map.NoOpMapTileLoader
 import com.robinworld.runtracker.data.prefs.UserSettingsRepository
 import com.robinworld.runtracker.data.repository.RunRepository
 import com.robinworld.runtracker.data.repository.ShoeRepository
+import com.robinworld.runtracker.di.MapModule
 import com.robinworld.runtracker.domain.gps.LatLon
 import com.robinworld.runtracker.domain.gps.PolylineEncoder
 import com.robinworld.runtracker.service.Clock
 import com.robinworld.runtracker.service.RunTrackingController
 import com.robinworld.runtracker.ui.navigation.TopLevelDestination
+import dagger.hilt.android.testing.BindValue
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import dagger.hilt.android.testing.HiltTestApplication
+import dagger.hilt.android.testing.UninstallModules
 import javax.inject.Inject
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertNotNull
@@ -37,9 +42,13 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @HiltAndroidTest
+@UninstallModules(MapModule::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(application = HiltTestApplication::class, sdk = [35])
 class MainActivityHiltTest {
+
+    @BindValue
+    val mapTileLoader: MapTileLoader = NoOpMapTileLoader
 
     @get:Rule(order = 0)
     val hiltRule = HiltAndroidRule(this)

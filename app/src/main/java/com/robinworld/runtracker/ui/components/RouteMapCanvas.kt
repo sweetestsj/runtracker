@@ -18,6 +18,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -28,20 +29,47 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.robinworld.runtracker.data.map.LocalMapTileLoader
+import com.robinworld.runtracker.data.map.MapTileLoader
+import com.robinworld.runtracker.data.map.NoOpMapTileLoader
 import com.robinworld.runtracker.domain.gps.GeoMath
 import com.robinworld.runtracker.domain.gps.LatLon
 import com.robinworld.runtracker.domain.gps.RoutePoint
+import com.robinworld.runtracker.domain.map.MapTileKey
+import com.robinworld.runtracker.domain.map.MapTileStyle
+import com.robinworld.runtracker.domain.map.MapViewport
+import com.robinworld.runtracker.domain.map.TileDrawSpec
+import com.robinworld.runtracker.domain.map.WebMercatorProjection
 import com.robinworld.runtracker.domain.metrics.PaceColoredSegment
 import com.robinworld.runtracker.domain.metrics.PaceZone
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.roundToInt
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+
+private const val MAX_CONCURRENT_TILE_FETCHES: Int = 6
+internal const val MAP_ATTRIBUTION_TEXT: String = "© OpenStreetMap · CARTO"
 
 data class ProjectedRouteGeometry(
     val segments: List<List<Offset>>,
@@ -272,6 +300,87 @@ object RouteMapProjection {
         )
     }
 
+    internal fun projectWithViewport(
+        points: List<RoutePoint>,
+        currentLocation: LatLon?,
+        viewport: MapViewport?,
+    ): ProjectedRouteGeometry {
+        if (viewport == null) {
+            return ProjectedRouteGeometry(emptyList(), emptyList(), null, null)
+        }
+        val validRoute = points.filter { GeoMath.isValidCoordinate(it) }
+        val validCurrent = currentLocation?.takeIf { GeoMath.isValidCoordinate(it) }
+        val toOffset: (Double, Double) -> Offset? = { lat, lon ->
+            WebMercatorProjection.projectPoint(lat, lon, viewport)?.let { (px, py) -> Offset(px, py) }
+        }
+        val groupedSegments = groupRouteSegments(validRoute, toOffset)
+        val flatOffsets = groupedSegments.flatten()
+        val startOffset = flatOffsets.firstOrNull()
+        val endOrCurrentOffset = validCurrent?.let { toOffset(it.latitude, it.longitude) }
+            ?: flatOffsets.lastOrNull()
+        return ProjectedRouteGeometry(
+            segments = groupedSegments,
+            polylineOffsets = flatOffsets,
+            startOffset = startOffset,
+            currentOffset = endOrCurrentOffset,
+        )
+    }
+
+    internal fun projectPaceWithViewport(
+        paceSegments: List<PaceColoredSegment>,
+        fallbackPoints: List<RoutePoint>,
+        highlightedPoints: List<RoutePoint>,
+        scrubLocation: LatLon? = null,
+        viewport: MapViewport?,
+    ): ProjectedPaceRouteGeometry {
+        if (viewport == null) {
+            return ProjectedPaceRouteGeometry(
+                paceSegments = emptyList(),
+                highlightPaths = emptyList(),
+                fallbackRouteSegments = emptyList(),
+                startOffset = null,
+                endOffset = null,
+                scrubOffset = null,
+            )
+        }
+        val toOffset: (Double, Double) -> Offset? = { lat, lon ->
+            WebMercatorProjection.projectPoint(lat, lon, viewport)?.let { (px, py) -> Offset(px, py) }
+        }
+        val projectedPace = paceSegments.mapNotNull { seg ->
+            if (!GeoMath.isValidCoordinate(seg.startPoint) || !GeoMath.isValidCoordinate(seg.endPoint)) {
+                return@mapNotNull null
+            }
+            val start = toOffset(seg.startPoint.latitude, seg.startPoint.longitude)
+                ?: return@mapNotNull null
+            val end = toOffset(seg.endPoint.latitude, seg.endPoint.longitude)
+                ?: return@mapNotNull null
+            ProjectedPaceSegment(
+                start = start,
+                end = end,
+                paceZone = seg.paceZone,
+                isPrHighlighted = seg.isPrHighlighted,
+            )
+        }
+        val validFallback = fallbackPoints.filter { GeoMath.isValidCoordinate(it) }
+        val validHighlight = highlightedPoints.filter { GeoMath.isValidCoordinate(it) }
+        val validScrub = scrubLocation?.takeIf { GeoMath.isValidCoordinate(it) }
+        val highlightPaths = groupRouteSegments(validHighlight, toOffset)
+        val fallbackSegments = groupRouteSegments(validFallback, toOffset)
+        val startOffset = projectedPace.firstOrNull()?.start
+            ?: fallbackSegments.firstOrNull()?.firstOrNull()
+        val endOffset = projectedPace.lastOrNull()?.end
+            ?: fallbackSegments.lastOrNull()?.lastOrNull()
+        val scrubOffset = validScrub?.let { toOffset(it.latitude, it.longitude) }
+        return ProjectedPaceRouteGeometry(
+            paceSegments = projectedPace,
+            highlightPaths = highlightPaths,
+            fallbackRouteSegments = fallbackSegments,
+            startOffset = startOffset,
+            endOffset = endOffset,
+            scrubOffset = scrubOffset,
+        )
+    }
+
     private inline fun groupRouteSegments(
         validRoute: List<RoutePoint>,
         toOffset: (Double, Double) -> Offset?,
@@ -300,6 +409,118 @@ object RouteMapProjection {
 }
 
 @Composable
+private fun rememberMapTiles(
+    tiles: List<TileDrawSpec>,
+    tileLoader: MapTileLoader,
+): Map<MapTileKey, ImageBitmap> {
+    val tileKeys = remember(tiles) { tiles.map { it.key }.distinct() }
+    val tileGenRef = remember { AtomicLong(0L) }
+    var loadedTiles by remember { mutableStateOf<Map<MapTileKey, ImageBitmap>>(emptyMap()) }
+
+    val immediateTiles = remember(tileKeys, tileLoader) {
+        if (tileKeys.isEmpty() || tileLoader === NoOpMapTileLoader) {
+            emptyMap()
+        } else {
+            buildMap {
+                for (key in tileKeys) {
+                    tileLoader.getMemoryCached(key)?.let { put(key, it) }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(tileKeys, tileLoader) {
+        val currentGen = tileGenRef.incrementAndGet()
+        if (tileKeys.isEmpty() || tileLoader === NoOpMapTileLoader) {
+            if (tileGenRef.get() == currentGen && loadedTiles.isNotEmpty()) {
+                loadedTiles = emptyMap()
+            }
+            return@LaunchedEffect
+        }
+
+        val seeded = HashMap<MapTileKey, ImageBitmap>(tileKeys.size)
+        val missing = ArrayList<MapTileKey>()
+        for (key in tileKeys) {
+            val cached = tileLoader.getMemoryCached(key)
+            if (cached != null) {
+                seeded[key] = cached
+            } else {
+                missing.add(key)
+            }
+        }
+
+        if (tileGenRef.get() != currentGen) return@LaunchedEffect
+        if (loadedTiles != seeded) {
+            loadedTiles = seeded.toMap()
+        }
+        if (missing.isEmpty()) return@LaunchedEffect
+
+        val semaphore = Semaphore(MAX_CONCURRENT_TILE_FETCHES)
+        val mutex = Mutex()
+        coroutineScope {
+            for (key in missing) {
+                launch {
+                    val bitmap = semaphore.withPermit {
+                        tileLoader.loadTile(key)
+                    }
+                    if (bitmap != null && tileGenRef.get() == currentGen) {
+                        mutex.withLock {
+                            if (tileGenRef.get() == currentGen) {
+                                seeded[key] = bitmap
+                                loadedTiles = seeded.toMap()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return if (immediateTiles.isEmpty()) loadedTiles else loadedTiles + immediateTiles
+}
+
+private fun DrawScope.drawMapTiles(
+    tiles: List<TileDrawSpec>,
+    loadedTiles: Map<MapTileKey, ImageBitmap>,
+) {
+    if (tiles.isEmpty() || loadedTiles.isEmpty()) return
+    clipRect {
+        for (spec in tiles) {
+            val bitmap = loadedTiles[spec.key] ?: continue
+            val left = spec.drawLeftPx.roundToInt()
+            val top = spec.drawTopPx.roundToInt()
+            val right = (spec.drawLeftPx + spec.drawSizePx).roundToInt()
+            val bottom = (spec.drawTopPx + spec.drawSizePx).roundToInt()
+            drawImage(
+                image = bitmap,
+                dstOffset = IntOffset(left, top),
+                dstSize = IntSize(
+                    width = (right - left).coerceAtLeast(1),
+                    height = (bottom - top).coerceAtLeast(1),
+                ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MapAttributionBadge(modifier: Modifier = Modifier) {
+    val colorScheme = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = colorScheme.surface.copy(alpha = 0.78f),
+        modifier = modifier.testTag("route_map_attribution"),
+    ) {
+        Text(
+            text = MAP_ATTRIBUTION_TEXT,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 11.sp),
+            color = colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
 fun RouteMapCanvas(
     points: List<RoutePoint>,
     modifier: Modifier = Modifier,
@@ -310,7 +531,9 @@ fun RouteMapCanvas(
 ) {
     var zoom by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
 
+    val tileLoader = LocalMapTileLoader.current
     val colorScheme = MaterialTheme.colorScheme
     val surfaceBg = colorScheme.surfaceContainerLow
     val gridColor = colorScheme.outlineVariant.copy(alpha = 0.35f)
@@ -319,14 +542,46 @@ fun RouteMapCanvas(
     val startMarkerColor = Color(0xFF1B9E5A)
     val currentMarkerColor = colorScheme.tertiary
     val currentHaloColor = colorScheme.primary.copy(alpha = 0.22f)
+    val tileStyle = if (colorScheme.surface.luminance() < 0.5f) MapTileStyle.DARK else MapTileStyle.LIGHT
 
-    val hasAnyCoord = points.any { GeoMath.isValidCoordinate(it) } ||
-        (currentLocation != null && GeoMath.isValidCoordinate(currentLocation))
+    val allCoords = remember(points, currentLocation) {
+        buildList {
+            for (pt in points) {
+                if (GeoMath.isValidCoordinate(pt)) add(pt.toLatLon())
+            }
+            if (currentLocation != null && GeoMath.isValidCoordinate(currentLocation)) {
+                add(currentLocation)
+            }
+        }
+    }
+    val hasAnyCoord = allCoords.isNotEmpty()
+
+    val viewport = remember(allCoords, canvasSize, zoom, panOffset) {
+        if (canvasSize.width > 1 && canvasSize.height > 1 && allCoords.isNotEmpty()) {
+            WebMercatorProjection.computeFitViewport(
+                points = allCoords,
+                widthPx = canvasSize.width.toFloat(),
+                heightPx = canvasSize.height.toFloat(),
+                paddingFraction = 0.14f,
+                zoomMultiplier = zoom,
+                panOffsetX = panOffset.x,
+                panOffsetY = panOffset.y,
+            )
+        } else {
+            null
+        }
+    }
+    val tiles = remember(viewport, tileStyle) {
+        viewport?.let { WebMercatorProjection.visibleTiles(it, tileStyle) }.orEmpty()
+    }
+    val loadedTiles = rememberMapTiles(tiles = tiles, tileLoader = tileLoader)
+    val hasLoadedTile = tiles.any { loadedTiles.containsKey(it.key) }
 
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
             .background(surfaceBg)
+            .onSizeChanged { canvasSize = it }
             .testTag("route_map_canvas")
             .then(
                 if (interactive) {
@@ -373,13 +628,30 @@ fun RouteMapCanvas(
                 }
             }
 
-            val projected = RouteMapProjection.project(
+            val renderViewport = if (viewport != null &&
+                viewport.widthPx == size.width &&
+                viewport.heightPx == size.height
+            ) {
+                drawMapTiles(tiles = tiles, loadedTiles = loadedTiles)
+                viewport
+            } else if (allCoords.isNotEmpty()) {
+                WebMercatorProjection.computeFitViewport(
+                    points = allCoords,
+                    widthPx = size.width,
+                    heightPx = size.height,
+                    paddingFraction = 0.14f,
+                    zoomMultiplier = zoom,
+                    panOffsetX = panOffset.x,
+                    panOffsetY = panOffset.y,
+                )
+            } else {
+                null
+            }
+
+            val projected = RouteMapProjection.projectWithViewport(
                 points = points,
                 currentLocation = currentLocation,
-                widthPx = size.width,
-                heightPx = size.height,
-                zoom = zoom,
-                panOffset = panOffset,
+                viewport = renderViewport,
             )
 
             val segmentPaths = projected.segments.mapNotNull { segmentOffsets ->
@@ -488,6 +760,14 @@ fun RouteMapCanvas(
             }
         }
 
+        if (hasLoadedTile) {
+            MapAttributionBadge(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+            )
+        }
+
         if (interactive && (zoom != 1f || panOffset != Offset.Zero)) {
             FilledTonalIconButton(
                 onClick = {
@@ -589,7 +869,9 @@ fun PaceColoredRouteMapCanvas(
 ) {
     var zoom by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
 
+    val tileLoader = LocalMapTileLoader.current
     val colorScheme = MaterialTheme.colorScheme
     val surfaceBg = colorScheme.surfaceContainerLow
     val gridColor = colorScheme.outlineVariant.copy(alpha = 0.35f)
@@ -599,13 +881,55 @@ fun PaceColoredRouteMapCanvas(
     val startMarkerColor = Color(0xFF1B9E5A)
     val endMarkerColor = colorScheme.error
     val scrubMarkerColor = colorScheme.onSurface
+    val tileStyle = if (colorScheme.surface.luminance() < 0.5f) MapTileStyle.DARK else MapTileStyle.LIGHT
 
-    val hasAnyCoord = paceSegments.isNotEmpty() || fallbackPoints.any { GeoMath.isValidCoordinate(it) }
+    val allCoords = remember(paceSegments, fallbackPoints, highlightedPoints, scrubLocation) {
+        buildList {
+            for (seg in paceSegments) {
+                if (GeoMath.isValidCoordinate(seg.startPoint)) add(seg.startPoint)
+                if (GeoMath.isValidCoordinate(seg.endPoint)) add(seg.endPoint)
+            }
+            for (pt in fallbackPoints) {
+                if (GeoMath.isValidCoordinate(pt)) add(pt.toLatLon())
+            }
+            for (pt in highlightedPoints) {
+                if (GeoMath.isValidCoordinate(pt)) add(pt.toLatLon())
+            }
+            if (scrubLocation != null && GeoMath.isValidCoordinate(scrubLocation)) {
+                add(scrubLocation)
+            }
+        }
+    }
+    val hasAnyCoord = paceSegments.any {
+        GeoMath.isValidCoordinate(it.startPoint) && GeoMath.isValidCoordinate(it.endPoint)
+    } || fallbackPoints.any { GeoMath.isValidCoordinate(it) }
+
+    val viewport = remember(allCoords, canvasSize, zoom, panOffset) {
+        if (canvasSize.width > 1 && canvasSize.height > 1 && allCoords.isNotEmpty()) {
+            WebMercatorProjection.computeFitViewport(
+                points = allCoords,
+                widthPx = canvasSize.width.toFloat(),
+                heightPx = canvasSize.height.toFloat(),
+                paddingFraction = 0.14f,
+                zoomMultiplier = zoom,
+                panOffsetX = panOffset.x,
+                panOffsetY = panOffset.y,
+            )
+        } else {
+            null
+        }
+    }
+    val tiles = remember(viewport, tileStyle) {
+        viewport?.let { WebMercatorProjection.visibleTiles(it, tileStyle) }.orEmpty()
+    }
+    val loadedTiles = rememberMapTiles(tiles = tiles, tileLoader = tileLoader)
+    val hasLoadedTile = tiles.any { loadedTiles.containsKey(it.key) }
 
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
             .background(surfaceBg)
+            .onSizeChanged { canvasSize = it }
             .testTag("pace_route_map_canvas")
             .pointerInput(Unit) {
                 detectTransformGestures { _, pan, gestureZoom, _ ->
@@ -644,15 +968,32 @@ fun PaceColoredRouteMapCanvas(
                 y += step
             }
 
-            val projected = RouteMapProjection.projectPaceSegments(
+            val renderViewport = if (viewport != null &&
+                viewport.widthPx == size.width &&
+                viewport.heightPx == size.height
+            ) {
+                drawMapTiles(tiles = tiles, loadedTiles = loadedTiles)
+                viewport
+            } else if (allCoords.isNotEmpty()) {
+                WebMercatorProjection.computeFitViewport(
+                    points = allCoords,
+                    widthPx = size.width,
+                    heightPx = size.height,
+                    paddingFraction = 0.14f,
+                    zoomMultiplier = zoom,
+                    panOffsetX = panOffset.x,
+                    panOffsetY = panOffset.y,
+                )
+            } else {
+                null
+            }
+
+            val projected = RouteMapProjection.projectPaceWithViewport(
                 paceSegments = paceSegments,
                 fallbackPoints = fallbackPoints,
                 highlightedPoints = highlightedPoints,
                 scrubLocation = scrubLocation,
-                widthPx = size.width,
-                heightPx = size.height,
-                zoom = zoom,
-                panOffset = panOffset,
+                viewport = renderViewport,
             )
 
             // Draw casing under route segments or fallback segments
@@ -760,6 +1101,14 @@ fun PaceColoredRouteMapCanvas(
                     )
                 }
             }
+        }
+
+        if (hasLoadedTile) {
+            MapAttributionBadge(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+            )
         }
 
         if (zoom != 1f || panOffset != Offset.Zero) {
