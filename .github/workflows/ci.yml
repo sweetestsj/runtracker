@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -50,9 +53,59 @@ jobs:
       - name: Run unit tests and build debug and release APKs
         run: ./gradlew test assembleDebug assembleRelease --stacktrace
 
+      - name: Stage APK release assets
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          mkdir -p release-assets
+          printf '%s\n' "${GITHUB_SHA::7}" > release-assets/apk-sha.txt
+          cp app/build/outputs/apk/debug/app-debug.apk release-assets/app-debug.apk
+          cp app/build/outputs/apk/release/app-release-unsigned.apk release-assets/app-release-unsigned.apk
+
+      - name: Upload APK release artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-release-assets
+          path: release-assets/
+          retention-days: 1
+          if-no-files-found: error
+
       - name: Upload test reports on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: unit-test-reports
           path: app/build/reports/tests/
+
+  publish-apks:
+    needs: build-and-test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download APK release artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: apk-release-assets
+          path: release-assets
+
+      - name: Publish rolling latest GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if ! gh release view latest >/dev/null 2>&1; then
+            gh release create latest \
+              --target main \
+              --title "RunTracker Latest Build" \
+              --notes "Automated build from main"
+          fi
+          gh release upload latest \
+            release-assets/app-debug.apk \
+            release-assets/app-release-unsigned.apk \
+            --clobber
+          gh release upload latest \
+            release-assets/apk-sha.txt \
+            --clobber

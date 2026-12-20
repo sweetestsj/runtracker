@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import url from 'node:url';
+import { scanApks } from '../server.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '../..');
 const DEPLOY_SCRIPT = path.join(REPO_ROOT, 'scripts/mac-auto-deploy.sh');
@@ -74,6 +76,7 @@ test('mac-auto-deploy.sh exits 0 silently when repo dir is missing, non-git, or 
             ...process.env,
             RUNTRACKER_REPO_DIR: missingRepo,
             RUNTRACKER_LOCK_DIR: lockDir,
+            RUNTRACKER_APK_RELEASE_BASE_URL: '',
         },
         encoding: 'utf8',
     });
@@ -89,6 +92,7 @@ test('mac-auto-deploy.sh exits 0 silently when repo dir is missing, non-git, or 
             ...process.env,
             RUNTRACKER_REPO_DIR: nonGitDir,
             RUNTRACKER_LOCK_DIR: lockDir,
+            RUNTRACKER_APK_RELEASE_BASE_URL: '',
         },
         encoding: 'utf8',
     });
@@ -105,6 +109,7 @@ test('mac-auto-deploy.sh exits 0 silently when repo dir is missing, non-git, or 
             ...process.env,
             RUNTRACKER_REPO_DIR: gitDir,
             RUNTRACKER_LOCK_DIR: lockDir,
+            RUNTRACKER_APK_RELEASE_BASE_URL: '',
             DOCKER_HOST: 'unix:///nonexistent-runtracker-test/docker.sock',
         },
         encoding: 'utf8',
@@ -131,6 +136,7 @@ test('mac-auto-deploy.sh rejects invalid branch names and respects active lock d
         ...process.env,
         RUNTRACKER_REPO_DIR: gitDir,
         RUNTRACKER_LOCK_DIR: lockDir,
+        RUNTRACKER_APK_RELEASE_BASE_URL: '',
         DOCKER_HOST: 'unix:///nonexistent-runtracker-test/docker.sock',
     };
     for (const badBranch of [
@@ -177,6 +183,7 @@ test('mac-auto-deploy.sh rejects invalid branch names and respects active lock d
             ...process.env,
             RUNTRACKER_REPO_DIR: gitDir,
             RUNTRACKER_LOCK_DIR: lockDir,
+            RUNTRACKER_APK_RELEASE_BASE_URL: '',
             DOCKER_STUB_LOG: dockerLog,
         },
         encoding: 'utf8',
@@ -201,6 +208,7 @@ test('mac-auto-deploy.sh rejects invalid branch names and respects active lock d
             ...process.env,
             RUNTRACKER_REPO_DIR: gitDir,
             RUNTRACKER_LOCK_DIR: lockDir,
+            RUNTRACKER_APK_RELEASE_BASE_URL: '',
             DOCKER_STUB_LOG: dockerLog,
         },
         encoding: 'utf8',
@@ -220,6 +228,7 @@ test('mac-auto-deploy.sh rejects invalid branch names and respects active lock d
             ...process.env,
             RUNTRACKER_REPO_DIR: gitDir,
             RUNTRACKER_LOCK_DIR: lockDir,
+            RUNTRACKER_APK_RELEASE_BASE_URL: '',
             DOCKER_STUB_LOG: dockerLog,
         },
         encoding: 'utf8',
@@ -283,6 +292,7 @@ test('mac-auto-deploy.sh stays silent when unchanged, reclaims stale locks, pull
             ...process.env,
             RUNTRACKER_REPO_DIR: deployedWork,
             RUNTRACKER_LOCK_DIR: lockDir,
+            RUNTRACKER_APK_RELEASE_BASE_URL: '',
             DOCKER_STUB_LOG: dockerLog,
         },
         encoding: 'utf8',
@@ -315,6 +325,7 @@ test('mac-auto-deploy.sh stays silent when unchanged, reclaims stale locks, pull
             ...process.env,
             RUNTRACKER_REPO_DIR: deployedWork,
             RUNTRACKER_LOCK_DIR: lockDir,
+            RUNTRACKER_APK_RELEASE_BASE_URL: '',
             DOCKER_STUB_LOG: dockerLog,
         },
         encoding: 'utf8',
@@ -374,6 +385,7 @@ test('mac-auto-deploy.sh stays silent when unchanged, reclaims stale locks, pull
             ...process.env,
             RUNTRACKER_REPO_DIR: deployedWork,
             RUNTRACKER_LOCK_DIR: relLockName,
+            RUNTRACKER_APK_RELEASE_BASE_URL: '',
             DOCKER_STUB_LOG: retryDockerLog,
             FAIL_ONCE_FLAG: failFlag,
         },
@@ -401,6 +413,7 @@ test('mac-auto-deploy.sh stays silent when unchanged, reclaims stale locks, pull
             ...process.env,
             RUNTRACKER_REPO_DIR: deployedWork,
             RUNTRACKER_LOCK_DIR: relLockName,
+            RUNTRACKER_APK_RELEASE_BASE_URL: '',
             DOCKER_STUB_LOG: retryDockerLog,
             FAIL_ONCE_FLAG: failFlag,
         },
@@ -421,6 +434,7 @@ test('mac-auto-deploy.sh stays silent when unchanged, reclaims stale locks, pull
             ...process.env,
             RUNTRACKER_REPO_DIR: deployedWork,
             RUNTRACKER_LOCK_DIR: relLockName,
+            RUNTRACKER_APK_RELEASE_BASE_URL: '',
             DOCKER_STUB_LOG: retryDockerLog,
             FAIL_ONCE_FLAG: failFlag,
         },
@@ -616,6 +630,7 @@ test('mac-auto-deploy.sh serializes concurrent stale-lock reclamation via .recla
         ...process.env,
         RUNTRACKER_REPO_DIR: deployedWork,
         RUNTRACKER_LOCK_DIR: lockDir,
+        RUNTRACKER_APK_RELEASE_BASE_URL: '',
         RACE_LOG: raceLog,
         IN_FLIGHT_DIR: inFlightDir,
     };
@@ -668,5 +683,318 @@ test('docker-compose.yml binds web to 127.0.0.1 and passes BUILD_SHA', async () 
         compose,
         /^\s*BUILD_SHA:\s*\$\{BUILD_SHA:-dev\}\s*$/m,
         'web service must forward BUILD_SHA environment variable defaulting to dev',
+    );
+});
+
+function runDeployAsync(env, cwd = undefined) {
+    const wrapper = `
+        docker() {
+            if [ "\${1:-}" = "info" ]; then return 0; fi
+            printf 'BUILD_SHA=%s ARGS=%s\\n' "\${BUILD_SHA:-}" "$*" >> "$DOCKER_STUB_LOG"
+            return 0
+        }
+        export -f docker
+        exec "$1"
+    `;
+    return new Promise((resolve) => {
+        const child = spawn('bash', ['-c', wrapper, '_', DEPLOY_SCRIPT], { env, cwd });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (chunk) => { stdout += chunk; });
+        child.stderr.on('data', (chunk) => { stderr += chunk; });
+        child.on('close', (code) => resolve({ code, stdout, stderr }));
+    });
+}
+
+test('mac-auto-deploy.sh syncs APKs atomically from release URL, skips when current, and retries cleanly on 404/transient errors', async (t) => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'runtracker-apk-sync-'));
+    const bareOrigin = path.join(tmpDir, 'origin.git');
+    const seedWork = path.join(tmpDir, 'seed');
+    const deployedWork = path.join(tmpDir, 'deployed');
+    const lockDir = path.join(tmpDir, 'deploy.lock');
+    const dockerLog = path.join(tmpDir, 'docker.log');
+    const apkStateFile = path.join(tmpDir, 'custom-apk-sha');
+
+    const requests = [];
+    let releaseState = {
+        shaStatus: 200,
+        shaBody: '',
+        debugStatus: 200,
+        debugBody: Buffer.from('PK-debug-v1'),
+        releaseStatus: 200,
+        releaseBody: Buffer.from('PK-release-v1'),
+    };
+
+    const server = http.createServer((req, res) => {
+        requests.push(req.url);
+        if (req.url === '/apk-sha.txt') {
+            res.writeHead(releaseState.shaStatus, { 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end(releaseState.shaBody);
+            return;
+        }
+        if (req.url === '/app-debug.apk') {
+            res.writeHead(releaseState.debugStatus, { 'Content-Type': 'application/vnd.android.package-archive' });
+            res.end(releaseState.debugBody);
+            return;
+        }
+        if (req.url === '/app-release-unsigned.apk') {
+            res.writeHead(releaseState.releaseStatus, { 'Content-Type': 'application/vnd.android.package-archive' });
+            res.end(releaseState.releaseBody);
+            return;
+        }
+        res.writeHead(404);
+        res.end('Not found');
+    });
+
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    const releaseBaseUrl = `http://127.0.0.1:${address.port}`;
+
+    t.after(async () => {
+        await new Promise((resolve) => server.close(resolve));
+        await fs.rm(tmpDir, { recursive: true, force: true });
+    });
+
+    const gitEnv = {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'Test User',
+        GIT_AUTHOR_EMAIL: 'test@example.com',
+        GIT_COMMITTER_NAME: 'Test User',
+        GIT_COMMITTER_EMAIL: 'test@example.com',
+    };
+    const runGit = (args, cwd) => {
+        const res = spawnSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' });
+        assert.equal(res.status, 0, `git ${args.join(' ')} failed: ${res.stderr}`);
+        return res.stdout.trim();
+    };
+
+    runGit(['init', '--bare', '-b', 'main', bareOrigin], tmpDir);
+    runGit(['clone', bareOrigin, seedWork], tmpDir);
+    await fs.writeFile(path.join(seedWork, 'VERSION'), '1\n', 'utf8');
+    runGit(['add', 'VERSION'], seedWork);
+    runGit(['commit', '-m', 'commit one'], seedWork);
+    runGit(['push', '-u', 'origin', 'main'], seedWork);
+    const sha1Full = runGit(['rev-parse', 'HEAD'], seedWork);
+    const sha1Short = sha1Full.slice(0, 7);
+
+    runGit(['clone', bareOrigin, deployedWork], tmpDir);
+
+    const debugApkPath = path.join(deployedWork, 'app/build/outputs/apk/debug/app-debug.apk');
+    const releaseApkPath = path.join(deployedWork, 'app/build/outputs/apk/release/app-release-unsigned.apk');
+    const apkRootDir = path.join(deployedWork, 'app/build/outputs/apk');
+
+    const baseEnv = {
+        ...process.env,
+        NO_PROXY: '127.0.0.1,localhost',
+        RUNTRACKER_REPO_DIR: deployedWork,
+        RUNTRACKER_LOCK_DIR: lockDir,
+        RUNTRACKER_APK_RELEASE_BASE_URL: `${releaseBaseUrl}/`,
+        RUNTRACKER_APK_STATE_FILE: apkStateFile,
+        DOCKER_STUB_LOG: dockerLog,
+    };
+
+    // 0. Invalid RUNTRACKER_APK_RELEASE_BASE_URL fails closed
+    for (const badUrl of ['file:///etc/passwd', '--output=/tmp/x', 'https://', 'https://example.com/a b']) {
+        const badRes = await runDeployAsync({ ...baseEnv, RUNTRACKER_APK_RELEASE_BASE_URL: badUrl });
+        assert.notEqual(badRes.code, 0, `Expected failure for URL ${JSON.stringify(badUrl)}`);
+    }
+    assert.equal(requests.length, 0);
+
+    // 1. Missing app-debug.apk + 404 apk-sha.txt (CI not published yet) -> exits 0 silently, no files created
+    releaseState.shaStatus = 404;
+    releaseState.shaBody = 'Not found';
+    const res404 = await runDeployAsync(baseEnv);
+    assert.equal(res404.code, 0, res404.stderr);
+    assert.equal(res404.stdout, '');
+    assert.equal(res404.stderr, '');
+    assert.deepEqual(requests, ['/apk-sha.txt']);
+    assert.equal(await fs.access(debugApkPath).then(() => true).catch(() => false), false);
+
+    // 2. Invalid apk-sha.txt payloads (HTML / space-separated / multiline) fail closed silently
+    for (const badSha of ['<html>err</html>', 'abc 1234\n', `${sha1Short}\n${sha1Short}\n`, '']) {
+        requests.length = 0;
+        releaseState.shaStatus = 200;
+        releaseState.shaBody = badSha;
+        const badShaRes = await runDeployAsync(baseEnv);
+        assert.equal(badShaRes.code, 0, badShaRes.stderr);
+        assert.equal(badShaRes.stdout, '');
+        assert.deepEqual(requests, ['/apk-sha.txt']);
+        assert.equal(await fs.access(debugApkPath).then(() => true).catch(() => false), false);
+    }
+
+    // 3. Missing app-debug.apk + matching apk-sha.txt -> downloads both APKs atomically with 0644 mode
+    requests.length = 0;
+    releaseState.shaStatus = 200;
+    releaseState.shaBody = `${sha1Short}\n`;
+    const syncV1 = await runDeployAsync(baseEnv);
+    assert.equal(syncV1.code, 0, syncV1.stderr);
+    assert.match(syncV1.stdout, new RegExp(`Synced APKs from release \\(sha=${sha1Short}\\)`));
+    assert.deepEqual(requests, ['/apk-sha.txt', '/app-debug.apk', '/app-release-unsigned.apk']);
+    assert.deepEqual(await fs.readFile(debugApkPath), Buffer.from('PK-debug-v1'));
+    assert.deepEqual(await fs.readFile(releaseApkPath), Buffer.from('PK-release-v1'));
+    assert.equal((await fs.stat(debugApkPath)).mode & 0o777, 0o644);
+    assert.equal((await fs.stat(releaseApkPath)).mode & 0o777, 0o644);
+    assert.equal((await fs.readFile(apkStateFile, 'utf8')).trim(), sha1Short);
+    assert.deepEqual(await fs.readdir(path.dirname(debugApkPath)), ['app-debug.apk']);
+    assert.deepEqual(await fs.readdir(path.dirname(releaseApkPath)), ['app-release-unsigned.apk']);
+
+    const scanned = await scanApks(apkRootDir);
+    assert.deepEqual(
+        scanned.map((a) => a.id),
+        ['app-debug.apk', 'app-release-unsigned.apk'],
+    );
+
+    // 4. Subsequent tick with LAST_APK_SHA == HEAD and app-debug.apk present -> 0 HTTP requests, completely silent
+    requests.length = 0;
+    const steadyRes = await runDeployAsync(baseEnv);
+    assert.equal(steadyRes.code, 0, steadyRes.stderr);
+    assert.equal(steadyRes.stdout, '');
+    assert.equal(steadyRes.stderr, '');
+    assert.equal(requests.length, 0, `Expected 0 HTTP requests when APK is already synced, got: ${requests.join(', ')}`);
+
+    // 5. Advance origin/main to commit 2 while CI is still building (404, then old SHA1)
+    await fs.writeFile(path.join(seedWork, 'VERSION'), '2\n', 'utf8');
+    runGit(['add', 'VERSION'], seedWork);
+    runGit(['commit', '-m', 'commit two'], seedWork);
+    runGit(['push', 'origin', 'main'], seedWork);
+    const sha2Full = runGit(['rev-parse', 'HEAD'], seedWork);
+    const sha2Short = sha2Full.slice(0, 7);
+
+    requests.length = 0;
+    releaseState.shaStatus = 404;
+    releaseState.shaBody = 'Still building';
+    const deployV2Pending = await runDeployAsync(baseEnv);
+    assert.equal(deployV2Pending.code, 0, deployV2Pending.stderr);
+    assert.match(deployV2Pending.stdout, new RegExp(`Deployed BUILD_SHA=${sha2Short}`));
+    assert.deepEqual(requests, ['/apk-sha.txt']);
+    assert.deepEqual(await fs.readFile(debugApkPath), Buffer.from('PK-debug-v1'));
+    assert.equal((await fs.readFile(apkStateFile, 'utf8')).trim(), sha1Short);
+
+    // Remote still advertises older sha1 while local v1 APK exists -> do not re-download
+    requests.length = 0;
+    releaseState.shaStatus = 200;
+    releaseState.shaBody = `${sha1Short}\n`;
+    const staleRemoteRes = await runDeployAsync(baseEnv);
+    assert.equal(staleRemoteRes.code, 0, staleRemoteRes.stderr);
+    assert.equal(staleRemoteRes.stdout, '');
+    assert.deepEqual(requests, ['/apk-sha.txt']);
+    assert.deepEqual(await fs.readFile(debugApkPath), Buffer.from('PK-debug-v1'));
+
+    // 6. Remote updates to sha2, but app-debug.apk transiently fails (empty 200 then 500) -> keeps v1 & retries
+    releaseState.shaBody = `  ${sha2Short.toUpperCase()}  \r\n`;
+    releaseState.debugStatus = 200;
+    releaseState.debugBody = Buffer.alloc(0);
+    requests.length = 0;
+    const emptyApkRes = await runDeployAsync(baseEnv);
+    assert.equal(emptyApkRes.code, 0, emptyApkRes.stderr);
+    assert.match(emptyApkRes.stdout, /Failed to download app-debug\.apk/);
+    assert.deepEqual(await fs.readFile(debugApkPath), Buffer.from('PK-debug-v1'));
+    assert.deepEqual(await fs.readdir(path.dirname(debugApkPath)), ['app-debug.apk']);
+    assert.equal((await fs.readFile(apkStateFile, 'utf8')).trim(), sha1Short);
+
+    releaseState.debugStatus = 500;
+    releaseState.debugBody = Buffer.from('error');
+    const err500Res = await runDeployAsync(baseEnv);
+    assert.equal(err500Res.code, 0, err500Res.stderr);
+    assert.deepEqual(await fs.readFile(debugApkPath), Buffer.from('PK-debug-v1'));
+    assert.equal((await fs.readFile(apkStateFile, 'utf8')).trim(), sha1Short);
+
+    // 7. Remote serves v2 debug APK (release APK 404 best-effort) -> upgrades cleanly & records sha2
+    requests.length = 0;
+    releaseState.debugStatus = 200;
+    releaseState.debugBody = Buffer.from('PK-debug-v2');
+    releaseState.releaseStatus = 404;
+    releaseState.releaseBody = Buffer.from('missing');
+    const syncV2 = await runDeployAsync(baseEnv);
+    assert.equal(syncV2.code, 0, syncV2.stderr);
+    assert.match(syncV2.stdout, new RegExp(`Synced APKs from release \\(sha=${sha2Short}\\)`));
+    assert.deepEqual(requests, ['/apk-sha.txt', '/app-debug.apk', '/app-release-unsigned.apk']);
+    assert.deepEqual(await fs.readFile(debugApkPath), Buffer.from('PK-debug-v2'));
+    assert.deepEqual(await fs.readFile(releaseApkPath), Buffer.from('PK-release-v1'));
+    assert.deepEqual(await fs.readdir(path.dirname(releaseApkPath)), ['app-release-unsigned.apk']);
+    assert.equal((await fs.readFile(apkStateFile, 'utf8')).trim(), sha2Short);
+
+    // 8. Missing local APK bootstraps from older latest SHA, then upgrades once HEAD matches
+    await fs.rm(debugApkPath, { force: true });
+    await fs.rm(releaseApkPath, { force: true });
+    await fs.rm(apkStateFile, { force: true });
+    requests.length = 0;
+    releaseState.shaStatus = 200;
+    releaseState.shaBody = `${sha1Short}\n`;
+    releaseState.debugStatus = 200;
+    releaseState.debugBody = Buffer.from('PK-debug-bootstrap');
+    releaseState.releaseStatus = 200;
+    releaseState.releaseBody = Buffer.from('PK-release-bootstrap');
+    const bootstrapRes = await runDeployAsync(baseEnv);
+    assert.equal(bootstrapRes.code, 0, bootstrapRes.stderr);
+    assert.match(bootstrapRes.stdout, new RegExp(`Synced APKs from release \\(sha=${sha1Short}\\)`));
+    assert.deepEqual(await fs.readFile(debugApkPath), Buffer.from('PK-debug-bootstrap'));
+    assert.deepEqual(await fs.readFile(releaseApkPath), Buffer.from('PK-release-bootstrap'));
+
+    // Next tick upgrades bootstrap APK once sha2 is available
+    requests.length = 0;
+    releaseState.shaBody = `${sha2Short}\n`;
+    releaseState.debugBody = Buffer.from('PK-debug-v2-final');
+    releaseState.releaseBody = Buffer.from('PK-release-v2-final');
+    const upgradeRes = await runDeployAsync(baseEnv);
+    assert.equal(upgradeRes.code, 0, upgradeRes.stderr);
+    assert.match(upgradeRes.stdout, new RegExp(`Synced APKs from release \\(sha=${sha2Short}\\)`));
+    assert.deepEqual(await fs.readFile(debugApkPath), Buffer.from('PK-debug-v2-final'));
+    assert.deepEqual(await fs.readFile(releaseApkPath), Buffer.from('PK-release-v2-final'));
+
+    // Final steady tick makes 0 HTTP requests
+    requests.length = 0;
+    const finalSteadyRes = await runDeployAsync(baseEnv);
+    assert.equal(finalSteadyRes.code, 0, finalSteadyRes.stderr);
+    assert.equal(finalSteadyRes.stdout, '');
+    assert.equal(requests.length, 0);
+});
+
+test('ci.yml restricts GitHub Release APK publishing strictly to push on refs/heads/main', async () => {
+    const ci = await fs.readFile(path.join(REPO_ROOT, '.github/workflows/ci.yml'), 'utf8');
+
+    // Workflow-level permissions remain read-only so pull_request jobs never hold contents: write
+    const jobsIdx = ci.indexOf('\njobs:');
+    assert.ok(jobsIdx > 0, 'Expected jobs: section in ci.yml');
+    const header = ci.slice(0, jobsIdx);
+    assert.match(header, /^permissions:\s*\n\s+contents:\s*read\s*$/m);
+    assert.equal(/contents:\s*write/.test(header), false, 'Top-level workflow permissions must not grant contents: write');
+
+    const publishIdx = ci.indexOf('\n  publish-apks:');
+    assert.ok(publishIdx > jobsIdx, 'Expected publish-apks job in ci.yml');
+    const buildJob = ci.slice(jobsIdx, publishIdx);
+    const publishJob = ci.slice(publishIdx);
+
+    // build-and-test must never run gh release commands or hold contents: write
+    assert.equal(/gh\s+release\b/.test(buildJob), false, 'build-and-test must not invoke gh release');
+    assert.equal(/contents:\s*write/.test(buildJob), false, 'build-and-test must not grant contents: write');
+    assert.match(buildJob, /printf '%s\\n' "\$\{GITHUB_SHA::7\}" > release-assets\/apk-sha\.txt/);
+    assert.match(
+        buildJob,
+        /Stage APK release assets[\s\S]*if:\s*github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/,
+    );
+    assert.match(
+        buildJob,
+        /Upload APK release artifact[\s\S]*if:\s*github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/,
+    );
+
+    // publish-apks must gate strictly on push to refs/heads/main and upload APKs before apk-sha.txt
+    assert.match(publishJob, /^\s+needs:\s*build-and-test\s*$/m);
+    assert.match(
+        publishJob,
+        /^\s+if:\s*github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\s*$/m,
+    );
+    assert.match(publishJob, /^\s+permissions:\s*\n\s+contents:\s*write\s*$/m);
+    assert.match(publishJob, /GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}/);
+    assert.match(publishJob, /gh release view latest/);
+    assert.match(publishJob, /gh release create latest/);
+
+    const apkUploadIdx = publishJob.indexOf('release-assets/app-debug.apk');
+    const releaseApkUploadIdx = publishJob.indexOf('release-assets/app-release-unsigned.apk');
+    const shaUploadIdx = publishJob.indexOf('release-assets/apk-sha.txt');
+    assert.ok(apkUploadIdx > 0 && releaseApkUploadIdx > 0 && shaUploadIdx > 0);
+    assert.ok(
+        apkUploadIdx < shaUploadIdx && releaseApkUploadIdx < shaUploadIdx,
+        'APKs must be uploaded before apk-sha.txt so pollers never observe a new SHA with stale APKs',
     );
 });
