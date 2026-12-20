@@ -38,6 +38,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -75,11 +76,17 @@ import com.robinworld.runtracker.data.prefs.DistanceUnit
 import com.robinworld.runtracker.data.prefs.UserSettings
 import com.robinworld.runtracker.domain.tracking.RunFormatters
 import com.robinworld.runtracker.domain.tracking.RunSessionState
+import com.robinworld.runtracker.domain.weather.WeatherLoadState
 import com.robinworld.runtracker.service.BatteryOptimizationHelper
 import com.robinworld.runtracker.service.GpsLockStatus
 import com.robinworld.runtracker.service.PostRunSummaryUiState
 import com.robinworld.runtracker.service.RecoverableRunPrompt
+import com.robinworld.runtracker.ui.components.IntervalSplitsCard
+import com.robinworld.runtracker.ui.components.MetricInfoDialog
+import com.robinworld.runtracker.ui.components.MetricInfoType
+import com.robinworld.runtracker.ui.components.MetricLabelWithInfo
 import com.robinworld.runtracker.ui.components.RouteMapCanvas
+import com.robinworld.runtracker.ui.components.WeatherWindCard
 import com.robinworld.runtracker.ui.navigation.TopLevelDestination
 import com.robinworld.runtracker.ui.settings.AudioCueSettingsViewModel
 import java.util.Locale
@@ -707,6 +714,7 @@ private fun PostRunSaveView(
 ) {
     val unit = uiState.live.settings.distanceUnit
     var showShoeMenu by remember { mutableStateOf(false) }
+    var activeMetricInfo by remember { mutableStateOf<MetricInfoType?>(null) }
     val selectedShoeName = uiState.activeShoes
         .firstOrNull { it.id == uiState.draftShoeId }
         ?.name
@@ -725,6 +733,84 @@ private fun PostRunSaveView(
             style = MaterialTheme.typography.headlineMedium,
         )
 
+        // 1. Summary Panel at the very top (including embedded Weather & Wind strip)
+        Card(
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("post_run_summary_panel"),
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    SecondaryMetric(
+                        label = "Distance",
+                        value = RunFormatters.formatDistanceWithUnit(postRun.distanceMeters, unit),
+                        testTag = "post_run_distance",
+                        modifier = Modifier.weight(1f),
+                    )
+                    SecondaryMetric(
+                        label = "Moving Time",
+                        value = RunFormatters.formatDurationClock(postRun.movingTimeMs),
+                        testTag = "post_run_moving_time",
+                        modifier = Modifier.weight(1f),
+                    )
+                    SecondaryMetric(
+                        label = "Avg Pace",
+                        value = RunFormatters.formatPaceWithUnit(postRun.avgPaceSecPerKm, unit),
+                        testTag = "post_run_avg_pace",
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    SecondaryMetric(
+                        label = "Elev Gain",
+                        value = RunFormatters.formatElevationGain(postRun.elevationGainMeters, unit),
+                        testTag = "post_run_elev",
+                        modifier = Modifier.weight(1f),
+                    )
+                    SecondaryMetricWithInfo(
+                        label = "NGP",
+                        value = RunFormatters.formatPaceWithUnit(postRun.ngpSecPerKm, unit),
+                        testTag = "post_run_ngp",
+                        infoTestTag = "post_run_ngp_info_btn",
+                        onInfoClick = { activeMetricInfo = MetricInfoType.NGP },
+                        modifier = Modifier.weight(1f),
+                    )
+                    SecondaryMetricWithInfo(
+                        label = "rTSS",
+                        value = postRun.rtss?.let {
+                            String.format(Locale.ROOT, "%.0f", it)
+                        } ?: "--",
+                        testTag = "post_run_rtss",
+                        infoTestTag = "post_run_rtss_info_btn",
+                        onInfoClick = { activeMetricInfo = MetricInfoType.RTSS },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (postRun.weatherState != WeatherLoadState.Idle) {
+                    HorizontalDivider()
+                    WeatherWindCard(
+                        weatherState = postRun.weatherState,
+                        unit = unit,
+                        runBearingDeg = postRun.runBearingDeg,
+                        embedded = true,
+                    )
+                }
+            }
+        }
+
+        // 2. Every 500m Stats Panel right below Summary
+        IntervalSplitsCard(
+            splits = postRun.intervalSplits500m,
+            unit = unit,
+        )
+
+        // 3. Route Map
         RouteMapCanvas(
             points = postRun.routePoints,
             emptyStateText = "No GPS route recorded",
@@ -733,6 +819,7 @@ private fun PostRunSaveView(
                 .height(190.dp),
         )
 
+        // 4. New PRs Banner
         if (postRun.newPrs.isNotEmpty()) {
             Card(
                 colors = CardDefaults.cardColors(
@@ -767,61 +854,6 @@ private fun PostRunSaveView(
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
                     }
-                }
-            }
-        }
-
-        Card(
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            ),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    SecondaryMetric(
-                        label = "Distance",
-                        value = RunFormatters.formatDistanceWithUnit(postRun.distanceMeters, unit),
-                        testTag = "post_run_distance",
-                        modifier = Modifier.weight(1f),
-                    )
-                    SecondaryMetric(
-                        label = "Moving Time",
-                        value = RunFormatters.formatDurationClock(postRun.movingTimeMs),
-                        testTag = "post_run_moving_time",
-                        modifier = Modifier.weight(1f),
-                    )
-                    SecondaryMetric(
-                        label = "Avg Pace",
-                        value = RunFormatters.formatPaceWithUnit(postRun.avgPaceSecPerKm, unit),
-                        testTag = "post_run_avg_pace",
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    SecondaryMetric(
-                        label = "Elev Gain",
-                        value = RunFormatters.formatElevationGain(postRun.elevationGainMeters, unit),
-                        testTag = "post_run_elev",
-                        modifier = Modifier.weight(1f),
-                    )
-                    SecondaryMetric(
-                        label = "NGP",
-                        value = RunFormatters.formatPaceWithUnit(postRun.ngpSecPerKm, unit),
-                        testTag = "post_run_ngp",
-                        modifier = Modifier.weight(1f),
-                    )
-                    SecondaryMetric(
-                        label = "rTSS",
-                        value = postRun.rtss?.let {
-                            String.format(Locale.ROOT, "%.0f", it)
-                        } ?: "--",
-                        testTag = "post_run_rtss",
-                        modifier = Modifier.weight(1f),
-                    )
                 }
             }
         }
@@ -926,6 +958,13 @@ private fun PostRunSaveView(
                 Text("Save Run")
             }
         }
+    }
+
+    activeMetricInfo?.let { infoType ->
+        MetricInfoDialog(
+            infoType = infoType,
+            onDismiss = { activeMetricInfo = null },
+        )
     }
 }
 
@@ -1235,6 +1274,32 @@ private fun SecondaryMetric(
             text = label,
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.testTag(testTag),
+        )
+    }
+}
+
+@Composable
+private fun SecondaryMetricWithInfo(
+    label: String,
+    value: String,
+    testTag: String,
+    infoTestTag: String,
+    onInfoClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier) {
+        MetricLabelWithInfo(
+            label = label,
+            labelStyle = MaterialTheme.typography.labelMedium,
+            onInfoClick = onInfoClick,
+            infoTestTag = infoTestTag,
         )
         Text(
             text = value,

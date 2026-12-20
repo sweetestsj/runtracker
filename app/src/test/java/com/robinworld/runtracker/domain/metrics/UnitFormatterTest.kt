@@ -80,4 +80,28 @@ class UnitFormatterTest {
         assertEquals("--:-- /mi", UnitFormatter.formatPaceWithUnit(-1.0, DistanceUnit.MILE))
         assertEquals("--:--", UnitFormatter.formatPace(0.0, DistanceUnit.KM))
     }
+
+    @Test
+    fun `interval distance pace delta and compact elevation format cleanly across units`() {
+        assertEquals("0.5k", UnitFormatter.formatIntervalDistance(500.0))
+        assertEquals("1.0k", UnitFormatter.formatIntervalDistance(1_000.0))
+        assertEquals("1.5k", UnitFormatter.formatIntervalDistance(1_500.0))
+        assertEquals("1.2k", UnitFormatter.formatIntervalDistance(1_234.0))
+        assertEquals("50m", UnitFormatter.formatIntervalDistance(50.0))
+        assertEquals("0m", UnitFormatter.formatIntervalDistance(Double.NaN))
+
+        assertEquals("-0:03", UnitFormatter.formatPaceDelta(-3.0, DistanceUnit.KM))
+        assertEquals("+0:04", UnitFormatter.formatPaceDelta(4.0, DistanceUnit.KM))
+        assertEquals("0:00", UnitFormatter.formatPaceDelta(0.2, DistanceUnit.KM))
+        assertEquals("-1:05", UnitFormatter.formatPaceDelta(-65.0, DistanceUnit.KM))
+        assertEquals("-0:05", UnitFormatter.formatPaceDelta(-3.0, DistanceUnit.MILE))
+        assertEquals("--", UnitFormatter.formatPaceDelta(null, DistanceUnit.KM))
+        assertEquals("--", UnitFormatter.formatPaceDelta(Double.NaN, DistanceUnit.MILE))
+
+        assertEquals("0m", UnitFormatter.formatCompactElevationDelta(0.2, 0.1, DistanceUnit.KM))
+        assertEquals("+5m", UnitFormatter.formatCompactElevationDelta(5.0, 0.2, DistanceUnit.KM))
+        assertEquals("-3m", UnitFormatter.formatCompactElevationDelta(0.0, 3.0, DistanceUnit.KM))
+        assertEquals("+5/-3", UnitFormatter.formatCompactElevationDelta(5.0, 3.0, DistanceUnit.KM))
+        assertEquals("+16/-10", UnitFormatter.formatCompactElevationDelta(5.0, 3.0, DistanceUnit.MILE))
+    }
 }

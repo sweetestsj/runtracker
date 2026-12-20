@@ -8,6 +8,8 @@ import com.robinworld.runtracker.data.prefs.DistanceUnit
 import com.robinworld.runtracker.data.prefs.UserSettings
 import com.robinworld.runtracker.data.prefs.UserSettingsMapper
 import com.robinworld.runtracker.domain.gps.GeoMath
+import com.robinworld.runtracker.domain.weather.WeatherSnapshot
+import com.robinworld.runtracker.domain.weather.WindEffectCalculator
 
 data class BackupShoe(
     val id: Long,
@@ -38,6 +40,13 @@ data class BackupRun(
     val rtss: Double?,
     val shoeId: Long?,
     val encodedPolyline: String?,
+    val weatherTempC: Double? = null,
+    val weatherFeelsLikeC: Double? = null,
+    val weatherHumidityPct: Int? = null,
+    val weatherWindSpeedKmh: Double? = null,
+    val weatherWindGustsKmh: Double? = null,
+    val weatherWindDirectionDeg: Double? = null,
+    val weatherCode: Int? = null,
 )
 
 data class BackupTrackPoint(
@@ -280,6 +289,13 @@ object BackupCodec {
             "rtss" to PureJson.numDouble(run.rtss),
             "shoeId" to (run.shoeId?.let { PureJson.numLong(it) } ?: JsonValue.Null),
             "encodedPolyline" to PureJson.strOrNull(run.encodedPolyline),
+            "weatherTempC" to PureJson.numDouble(run.weatherTempC),
+            "weatherFeelsLikeC" to PureJson.numDouble(run.weatherFeelsLikeC),
+            "weatherHumidityPct" to (run.weatherHumidityPct?.let { PureJson.numInt(it) } ?: JsonValue.Null),
+            "weatherWindSpeedKmh" to PureJson.numDouble(run.weatherWindSpeedKmh),
+            "weatherWindGustsKmh" to PureJson.numDouble(run.weatherWindGustsKmh),
+            "weatherWindDirectionDeg" to PureJson.numDouble(run.weatherWindDirectionDeg),
+            "weatherCode" to (run.weatherCode?.let { PureJson.numInt(it) } ?: JsonValue.Null),
         ),
     )
 
@@ -428,6 +444,34 @@ object BackupCodec {
             else -> rawPoly.asStringOrNull() ?: return null
         }
 
+        val weatherTempC = decodeOptionalBoundedDouble(
+            obj["weatherTempC"],
+            WeatherSnapshot.MIN_TEMP_C,
+            WeatherSnapshot.MAX_TEMP_C,
+        ) ?: return null
+        val weatherFeelsLikeC = decodeOptionalBoundedDouble(
+            obj["weatherFeelsLikeC"],
+            WeatherSnapshot.MIN_FEELS_LIKE_C,
+            WeatherSnapshot.MAX_FEELS_LIKE_C,
+        ) ?: return null
+        val weatherHumidityPct = decodeOptionalBoundedInt(obj["weatherHumidityPct"], 0, 100) ?: return null
+        val weatherWindSpeedKmh = decodeOptionalBoundedDouble(
+            obj["weatherWindSpeedKmh"],
+            0.0,
+            WeatherSnapshot.MAX_WIND_KMH,
+        ) ?: return null
+        val weatherWindGustsKmh = decodeOptionalBoundedDouble(
+            obj["weatherWindGustsKmh"],
+            0.0,
+            WeatherSnapshot.MAX_GUST_KMH,
+        ) ?: return null
+        val weatherWindDirectionDeg = decodeOptionalNormalizedDegrees(obj["weatherWindDirectionDeg"]) ?: return null
+        val weatherCode = decodeOptionalBoundedInt(
+            obj["weatherCode"],
+            WeatherSnapshot.MIN_WMO_CODE,
+            WeatherSnapshot.MAX_WMO_CODE,
+        ) ?: return null
+
         return BackupRun(
             id = id,
             status = status,
@@ -446,6 +490,13 @@ object BackupCodec {
             rtss = rtss.value,
             shoeId = shoeId,
             encodedPolyline = encodedPolyline,
+            weatherTempC = weatherTempC.value,
+            weatherFeelsLikeC = weatherFeelsLikeC.value,
+            weatherHumidityPct = weatherHumidityPct.value,
+            weatherWindSpeedKmh = weatherWindSpeedKmh.value,
+            weatherWindGustsKmh = weatherWindGustsKmh.value,
+            weatherWindDirectionDeg = weatherWindDirectionDeg.value,
+            weatherCode = weatherCode.value,
         )
     }
 
@@ -646,6 +697,7 @@ object BackupCodec {
 
     private data class OptDouble(val value: Double?)
     private data class OptFloat(val value: Float?)
+    private data class OptInt(val value: Int?)
 
     private fun decodeOptionalPositiveDouble(value: JsonValue?): OptDouble? {
         if (value == null || value == JsonValue.Null) return OptDouble(null)
@@ -667,6 +719,36 @@ object BackupCodec {
         if (value == null || value == JsonValue.Null) return OptDouble(null)
         val parsed = value.asDoubleOrNull() ?: return null
         return if (parsed.isFinite()) OptDouble(if (parsed == 0.0) 0.0 else parsed) else null
+    }
+
+    private fun decodeOptionalBoundedDouble(
+        value: JsonValue?,
+        min: Double,
+        max: Double,
+    ): OptDouble? {
+        if (value == null || value == JsonValue.Null) return OptDouble(null)
+        val parsed = value.asDoubleOrNull() ?: return null
+        return if (parsed.isFinite() && parsed in min..max) {
+            OptDouble(if (parsed == 0.0) 0.0 else parsed)
+        } else {
+            OptDouble(null)
+        }
+    }
+
+    private fun decodeOptionalNormalizedDegrees(value: JsonValue?): OptDouble? {
+        if (value == null || value == JsonValue.Null) return OptDouble(null)
+        val parsed = value.asDoubleOrNull() ?: return null
+        return OptDouble(WindEffectCalculator.normalizeDegrees(parsed))
+    }
+
+    private fun decodeOptionalBoundedInt(
+        value: JsonValue?,
+        min: Int,
+        max: Int,
+    ): OptInt? {
+        if (value == null || value == JsonValue.Null) return OptInt(null)
+        val parsed = value.asIntOrNull() ?: return null
+        return if (parsed in min..max) OptInt(parsed) else OptInt(null)
     }
 
     private fun decodeOptionalNonNegativeFloat(value: JsonValue?): OptFloat? {

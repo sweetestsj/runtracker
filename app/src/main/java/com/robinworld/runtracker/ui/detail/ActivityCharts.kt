@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
@@ -26,6 +28,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,16 +44,19 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.robinworld.runtracker.data.prefs.DistanceUnit
 import com.robinworld.runtracker.domain.metrics.ActivityChartSeries
 import com.robinworld.runtracker.domain.metrics.ChartSamplePoint
+import com.robinworld.runtracker.domain.metrics.IntervalSplit
 import com.robinworld.runtracker.domain.metrics.PaceZoneBreakdownRow
 import com.robinworld.runtracker.domain.metrics.ScrubSample
 import com.robinworld.runtracker.domain.metrics.SplitDisplayRow
 import com.robinworld.runtracker.domain.metrics.UnitFormatter
+import com.robinworld.runtracker.ui.components.IntervalSplitsTableContent
 import com.robinworld.runtracker.ui.components.paceZoneColor
 
 @Composable
@@ -339,7 +348,10 @@ fun SplitsTableCard(
     splits: List<SplitDisplayRow>,
     unit: DistanceUnit,
     modifier: Modifier = Modifier,
+    splits500m: List<IntervalSplit> = emptyList(),
 ) {
+    var show500m by remember { mutableStateOf(false) }
+
     Card(
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -354,13 +366,59 @@ fun SplitsTableCard(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = "Splits (${UnitFormatter.unitLabel(unit)})",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (show500m) {
+                        "Splits (500m)"
+                    } else {
+                        "Splits (${UnitFormatter.unitLabel(unit)})"
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
+                )
 
-            if (splits.isEmpty()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.testTag("detail_splits_toggle"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .padding(2.dp)
+                            .selectableGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SplitsSegmentOption(
+                            label = "500m",
+                            selected = show500m,
+                            onClick = { show500m = true },
+                            testTag = "detail_splits_toggle_500m",
+                        )
+                        SplitsSegmentOption(
+                            label = if (unit == DistanceUnit.KM) "1 km" else "1 mi",
+                            selected = !show500m,
+                            onClick = { show500m = false },
+                            testTag = "detail_splits_toggle_unit",
+                        )
+                    }
+                }
+            }
+
+            if (show500m) {
+                IntervalSplitsTableContent(
+                    splits = splits500m,
+                    unit = unit,
+                )
+            } else if (splits.isEmpty()) {
                 Text(
                     text = "No split data available for this run.",
                     style = MaterialTheme.typography.bodySmall,
@@ -558,5 +616,44 @@ fun PaceZoneBreakdownCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SplitsSegmentOption(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String,
+) {
+    Surface(
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            Color.Transparent
+        },
+        shape = RoundedCornerShape(8.dp),
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
+            .testTag(testTag),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+        )
     }
 }

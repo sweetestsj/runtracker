@@ -9,6 +9,7 @@ import com.robinworld.runtracker.data.db.RunType
 import com.robinworld.runtracker.data.db.ShoeEntity
 import com.robinworld.runtracker.data.db.SplitEntity
 import com.robinworld.runtracker.data.db.TrackPointEntity
+import com.robinworld.runtracker.data.db.toWeatherSnapshot
 import com.robinworld.runtracker.data.export.BackupRepository
 import com.robinworld.runtracker.data.prefs.DistanceUnit
 import com.robinworld.runtracker.data.prefs.UserSettings
@@ -17,20 +18,25 @@ import com.robinworld.runtracker.data.prefs.UserSettingsRepository
 import com.robinworld.runtracker.data.repository.RunRepository
 import com.robinworld.runtracker.data.repository.ShoeRepository
 import com.robinworld.runtracker.domain.export.GpxSerializer
+import com.robinworld.runtracker.domain.gps.GeoMath
 import com.robinworld.runtracker.domain.gps.LatLon
 import com.robinworld.runtracker.domain.gps.PolylineEncoder
 import com.robinworld.runtracker.domain.gps.RoutePoint
 import com.robinworld.runtracker.domain.metrics.ActivityChartSeries
+import com.robinworld.runtracker.domain.metrics.IntervalSplit
 import com.robinworld.runtracker.domain.metrics.PaceColoredSegment
 import com.robinworld.runtracker.domain.metrics.PaceZoneBreakdownRow
 import com.robinworld.runtracker.domain.metrics.PrPointRange
 import com.robinworld.runtracker.domain.metrics.RouteChartProjection
 import com.robinworld.runtracker.domain.metrics.ScrubSample
+import com.robinworld.runtracker.domain.metrics.SplitCalculator
 import com.robinworld.runtracker.domain.metrics.SplitDisplayRow
 import com.robinworld.runtracker.domain.metrics.SplitInput
 import com.robinworld.runtracker.domain.metrics.TrackPointSample
 import com.robinworld.runtracker.domain.metrics.UnitFormatter
 import com.robinworld.runtracker.domain.tracking.RunFormatters
+import com.robinworld.runtracker.domain.weather.WeatherSnapshot
+import com.robinworld.runtracker.domain.weather.WindEffectCalculator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicBoolean
@@ -77,6 +83,9 @@ data class RunDetailContent(
     val scrubLocation: LatLon?,
     val splits: List<SplitDisplayRow>,
     val paceZones: List<PaceZoneBreakdownRow>,
+    val splits500m: List<IntervalSplit> = emptyList(),
+    val weather: WeatherSnapshot? = null,
+    val runBearingDeg: Double? = null,
 )
 
 sealed interface RunDetailLoadState {
@@ -544,6 +553,30 @@ class RunDetailViewModel @Inject constructor(
                     trackPoints = trackSamples,
                     activeUnit = unit,
                 )
+                val splits500m = SplitCalculator.computeIntervalSplits(
+                    trackPoints = RouteChartProjection.toFilteredTrackPoints(trackSamples),
+                    intervalMeters = SplitCalculator.DEFAULT_INTERVAL_METERS,
+                    avgPaceSecPerKm = run.avgPaceSecPerKm,
+                )
+                val weather = run.toWeatherSnapshot()
+                val validTrackCoords = trackSamples.filter {
+                    GeoMath.isValidCoordinate(it.latitude, it.longitude)
+                }
+                val runBearingDeg = when {
+                    validTrackCoords.size >= 2 -> WindEffectCalculator.computeRunBearingDeg(
+                        startLat = validTrackCoords.first().latitude,
+                        startLon = validTrackCoords.first().longitude,
+                        endLat = validTrackCoords.last().latitude,
+                        endLon = validTrackCoords.last().longitude,
+                    )
+                    fallbackRoutePoints.size >= 2 -> WindEffectCalculator.computeRunBearingDeg(
+                        startLat = fallbackRoutePoints.first().latitude,
+                        startLon = fallbackRoutePoints.first().longitude,
+                        endLat = fallbackRoutePoints.last().latitude,
+                        endLon = fallbackRoutePoints.last().longitude,
+                    )
+                    else -> null
+                }
                 val paceZones = RouteChartProjection.computePaceZoneBreakdown(
                     trackPoints = trackSamples,
                     thresholdPaceSecPerKm = thresholdPace,
@@ -572,6 +605,9 @@ class RunDetailViewModel @Inject constructor(
                         scrubLocation = scrubLocation,
                         splits = splits,
                         paceZones = paceZones,
+                        splits500m = splits500m,
+                        weather = weather,
+                        runBearingDeg = runBearingDeg,
                     ),
                 )
             }
