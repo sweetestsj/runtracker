@@ -46,9 +46,11 @@ git clone https://github.com/sweetestsj/runtracker.git
 cd runtracker
 docker compose run --rm build-debug
 docker compose up -d --build
-tailscale funnel --bg --set-path=/runtracker http://127.0.0.1:8765
+tailscale funnel --bg --set-path=/runtracker http://127.0.0.1:4475
 tailscale funnel status
 ```
+
+Default host/container port `4475` is derived deterministically from the project name (`4000 + (sha256("runtracker")[0..1] % 3000) = 4475`) to avoid local port collisions without requiring a `.env` file (still overridable via `RUNTRACKER_PORT`).
 
 Additional Docker Compose commands:
 

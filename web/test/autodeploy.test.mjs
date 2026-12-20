@@ -661,7 +661,7 @@ test('docker-compose.yml binds web to 127.0.0.1 and passes BUILD_SHA', async () 
     const compose = await fs.readFile(path.join(REPO_ROOT, 'docker-compose.yml'), 'utf8');
     assert.match(
         compose,
-        /^\s*-\s*"127\.0\.0\.1:\$\{RUNTRACKER_PORT:-8765\}:8765"\s*$/m,
+        /^\s*-\s*"127\.0\.0\.1:\$\{RUNTRACKER_PORT:-4475\}:4475"\s*$/m,
         'web service must bind strictly to 127.0.0.1 for Colima reliability',
     );
     assert.match(

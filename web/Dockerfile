@@ -8,14 +8,14 @@ COPY --chown=node:node web/public /app/web/public
 
 USER node
 
-ENV PORT=8765 \
+ENV PORT=4475 \
     HOST=0.0.0.0 \
     BASE_PATH=/runtracker \
     APK_DIR=/apks
 
-EXPOSE 8765
+EXPOSE 4475
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-    CMD ["node", "-e", "fetch('http://127.0.0.1:' + (process.env.PORT || 8765) + '/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+    CMD ["node", "-e", "fetch('http://127.0.0.1:' + (process.env.PORT || 4475) + '/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
 
 CMD ["node", "/app/web/server.mjs"]

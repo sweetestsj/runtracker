@@ -8,6 +8,8 @@ import { isSafeApkId, normalizeBasePath, resolveRoute } from './lib/router.mjs';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+export const DEFAULT_PORT = 4475;
+
 const SECURITY_HEADERS = Object.freeze({
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
@@ -247,8 +249,8 @@ const isMainEntry =
     path.resolve(process.argv[1]) === path.resolve(__filename);
 
 if (isMainEntry) {
-    const port = Number.parseInt(process.env.PORT || '8765', 10);
-    const safePort = Number.isInteger(port) && port >= 0 && port <= 65535 ? port : 8765;
+    const port = Number.parseInt(process.env.PORT || String(DEFAULT_PORT), 10);
+    const safePort = Number.isInteger(port) && port >= 0 && port <= 65535 ? port : DEFAULT_PORT;
     const host = process.env.HOST || '0.0.0.0';
     const basePath = normalizeBasePath(process.env.BASE_PATH || '/runtracker');
     const server = createServer();

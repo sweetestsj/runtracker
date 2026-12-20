@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import url from 'node:url';
+import { DEFAULT_PORT } from '../server.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '../..');
 
@@ -106,4 +108,28 @@ test('docker-compose.yml pins Android SDK tool services to linux/amd64 while kee
         false,
         'web/Dockerfile must remain multi-arch without forcing linux/amd64',
     );
+});
+
+test('Companion Web default port matches deterministic sha256("runtracker") hash 4475 across server, compose, and Dockerfile', async () => {
+    const digest = crypto.createHash('sha256').update('runtracker').digest();
+    const expectedPort = 4000 + (digest.readUInt16BE(0) % 3000);
+    assert.equal(expectedPort, 4475);
+    assert.equal(DEFAULT_PORT, expectedPort);
+
+    const compose = await fs.readFile(path.join(REPO_ROOT, 'docker-compose.yml'), 'utf8');
+    assert.match(
+        compose,
+        /^\s*-\s*"127\.0\.0\.1:\$\{RUNTRACKER_PORT:-4475\}:4475"\s*$/m,
+        'docker-compose.yml must bind 127.0.0.1:${RUNTRACKER_PORT:-4475}:4475',
+    );
+    assert.match(
+        compose,
+        /^\s*PORT:\s*4475\s*$/m,
+        'docker-compose.yml web environment must default PORT to 4475',
+    );
+
+    const webDockerfile = await fs.readFile(path.join(REPO_ROOT, 'web/Dockerfile'), 'utf8');
+    assert.match(webDockerfile, /ENV\s+PORT=4475\b/);
+    assert.match(webDockerfile, /^EXPOSE\s+4475\s*$/m);
+    assert.match(webDockerfile, /process\.env\.PORT\s*\|\|\s*4475/);
 });
