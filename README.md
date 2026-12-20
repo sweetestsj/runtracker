@@ -58,3 +58,20 @@ docker compose run --rm build-release
 docker compose run --rm check
 ```
 
+### Mac mini Auto-Deploy (`launchd`)
+
+Keep the Companion Web Portal automatically synced with `origin/main` every 60 seconds using the idempotent macOS LaunchAgent (`com.runtracker.autodeploy`):
+
+```bash
+# Install & start (1-line command from ~/projects/runtracker)
+./scripts/install-mac-autodeploy.sh
+
+# Uninstall cleanly
+./scripts/install-mac-autodeploy.sh --uninstall
+```
+
+- `scripts/mac-auto-deploy.sh` runs with a `launchd`-safe `PATH`, exits `0` silently when the repo directory or `docker info` isn't ready (e.g., right after reboot before Colima starts), guards against overlapping runs with an atomic lock directory (reclaiming stale dead-PID locks), fetches `origin/main`, fast-forward pulls only when `HEAD != origin/main`, and runs `BUILD_SHA=<short-sha> docker compose up -d --build --force-recreate` with timestamped SHA logs.
+- Logs: `~/Library/Logs/runtracker-autodeploy.log`
+- Plist: `~/Library/LaunchAgents/com.runtracker.autodeploy.plist` (`RunAtLoad=true`, `StartInterval=60`)
+- Live deploy verification: `GET /runtracker/healthz` (and `GET /healthz`) returns `{ "status": "ok", "basePath": "/runtracker", "buildSha": "<short-sha>" }` (`dev` when `BUILD_SHA` is unset).
+- On Linux/CI, use `--dry-run` or `RUNTRACKER_SKIP_LAUNCHCTL=1` to test plist generation without calling macOS `launchctl`.

@@ -103,13 +103,23 @@ function findApkById(apks, id) {
     return apks.find((a) => a.id === id) || null;
 }
 
+function sanitizeBuildSha(value) {
+    if (typeof value !== 'string') return 'dev';
+    const trimmed = value.trim();
+    if (!trimmed) return 'dev';
+    if (!/^[A-Za-z0-9._+-]{1,64}$/.test(trimmed)) return 'dev';
+    return trimmed;
+}
+
 export function createServer({
     apkDir = process.env.APK_DIR || '/apks',
     publicDir = path.join(__dirname, 'public'),
     libDir = __dirname,
     basePath = process.env.BASE_PATH || '/runtracker',
+    buildSha = process.env.BUILD_SHA || 'dev',
 } = {}) {
     const normalizedBase = normalizeBasePath(basePath);
+    const normalizedBuildSha = sanitizeBuildSha(buildSha);
 
     return http.createServer(async (req, res) => {
         const method = (req.method || 'GET').toUpperCase();
@@ -143,6 +153,7 @@ export function createServer({
                 {
                     status: 'ok',
                     basePath: normalizedBase || '/',
+                    buildSha: normalizedBuildSha,
                 },
                 method,
             );

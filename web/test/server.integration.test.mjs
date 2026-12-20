@@ -5,8 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { createServer } from '../server.mjs';
 
-async function startTestServer(apkDir, basePath = '/runtracker') {
-    const server = createServer({ apkDir, basePath });
+async function startTestServer(apkDir, basePath = '/runtracker', buildSha) {
+    const opts = { apkDir, basePath };
+    if (buildSha !== undefined) {
+        opts.buildSha = buildSha;
+    }
+    const server = createServer(opts);
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const addr = server.address();
     return {
@@ -56,13 +60,14 @@ test('Companion HTTP server handles redirects, dual-prefix routes, APK streaming
         assert.equal(resp.status, 200, `Expected 200 for ${assetPath}`);
     }
 
-    // 4. Healthz works on both prefixed and unprefixed paths
+    // 4. Healthz works on both prefixed and unprefixed paths and reports default buildSha
     for (const healthPath of ['/runtracker/healthz', '/healthz']) {
         const resp = await fetch(`${baseUrl}${healthPath}`);
         assert.equal(resp.status, 200);
         const body = await resp.json();
         assert.equal(body.status, 'ok');
         assert.equal(body.basePath, '/runtracker');
+        assert.equal(body.buildSha, 'dev');
     }
 
     // 5. /api/apks works on both prefixed and unprefixed paths
@@ -156,4 +161,58 @@ test('Companion HTTP server handles missing APK directory gracefully', async (t)
 
     const dlResp = await fetch(`${baseUrl}/runtracker/apk/app-debug.apk`);
     assert.equal(dlResp.status, 404);
+});
+
+test('Companion HTTP server exposes sanitized buildSha on /healthz and /runtracker/healthz', async (t) => {
+    const missingDir = path.join(os.tmpdir(), `missing-apk-buildsha-${Date.now()}`);
+
+    const cases = [
+        { input: '2a084ff', expected: '2a084ff' },
+        { input: '  abc1234-dirty  ', expected: 'abc1234-dirty' },
+        { input: 'v1.0.0+1', expected: 'v1.0.0+1' },
+        { input: '', expected: 'dev' },
+        { input: '   ', expected: 'dev' },
+        { input: '<script>alert(1)</script>', expected: 'dev' },
+        { input: 'a'.repeat(100), expected: 'dev' },
+        { input: 12345, expected: 'dev' },
+    ];
+
+    for (const { input, expected } of cases) {
+        const { server, baseUrl } = await startTestServer(missingDir, '/runtracker', input);
+        try {
+            for (const healthPath of ['/runtracker/healthz', '/healthz']) {
+                const resp = await fetch(`${baseUrl}${healthPath}`);
+                assert.equal(resp.status, 200);
+                const body = await resp.json();
+                assert.equal(body.status, 'ok');
+                assert.equal(body.basePath, '/runtracker');
+                assert.equal(body.buildSha, expected, `input=${JSON.stringify(input)} path=${healthPath}`);
+            }
+        } finally {
+            await new Promise((resolve) => server.close(resolve));
+        }
+    }
+
+    const prevEnv = process.env.BUILD_SHA;
+    process.env.BUILD_SHA = 'deadbeef';
+    let envServer;
+    try {
+        const started = await startTestServer(missingDir, '/runtracker');
+        envServer = started.server;
+        for (const healthPath of ['/runtracker/healthz', '/healthz']) {
+            const resp = await fetch(`${started.baseUrl}${healthPath}`);
+            assert.equal(resp.status, 200);
+            const body = await resp.json();
+            assert.equal(body.buildSha, 'deadbeef');
+        }
+    } finally {
+        if (prevEnv === undefined) {
+            delete process.env.BUILD_SHA;
+        } else {
+            process.env.BUILD_SHA = prevEnv;
+        }
+        if (envServer) {
+            await new Promise((resolve) => envServer.close(resolve));
+        }
+    }
 });
