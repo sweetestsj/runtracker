@@ -122,11 +122,11 @@ object CuePhraseFormatter {
 
     internal fun formatDistance(distanceMeters: Double, unit: DistanceUnit): String? {
         if (!distanceMeters.isFinite() || distanceMeters < 0.0) return null
-        val (value, singular, plural) = when (unit) {
-            DistanceUnit.KM -> Triple(distanceMeters / GeoMath.METERS_PER_KM, "kilometer", "kilometers")
-            DistanceUnit.MILE -> Triple(distanceMeters / GeoMath.METERS_PER_MILE, "mile", "miles")
+        val (scaled, singular, plural) = when (unit) {
+            // Divide by 10.0 directly to avoid IEEE-754 drift on values like 1005.0 / 1000.0 * 100.0 = 100.49999999999999
+            DistanceUnit.KM -> Triple(distanceMeters / 10.0, "kilometer", "kilometers")
+            DistanceUnit.MILE -> Triple((distanceMeters / GeoMath.METERS_PER_MILE) * 100.0, "mile", "miles")
         }
-        val scaled = value * 100.0
         if (!scaled.isFinite() || scaled < 0.0 || scaled >= Long.MAX_VALUE.toDouble()) return null
         val hundredths = scaled.roundToLong()
         return formatHundredthsSpoken(hundredths, singular, plural)

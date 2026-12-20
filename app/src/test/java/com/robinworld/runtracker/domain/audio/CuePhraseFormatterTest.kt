@@ -56,11 +56,15 @@ class CuePhraseFormatterTest {
         val kmCases = listOf(
             0.0 to "0 kilometers",
             -0.0 to "0 kilometers",
+            5.0 to "Point 01 kilometers",
             50.0 to "Point 05 kilometers",
+            95.0 to "Point 1 kilometers",
             250.0 to "Point 25 kilometers",
             500.0 to "Point 5 kilometers",
             750.0 to "Point 75 kilometers",
+            999.0 to "1 kilometer",
             1_000.0 to "1 kilometer",
+            1_005.0 to "1 point 01 kilometers",
             1_250.0 to "1 point 25 kilometers",
             1_500.0 to "1 point 5 kilometers",
             2_000.0 to "2 kilometers",
@@ -68,6 +72,22 @@ class CuePhraseFormatterTest {
         kmCases.forEach { (meters, expected) ->
             assertEquals("KM $meters", expected, CuePhraseFormatter.formatDistance(meters, DistanceUnit.KM))
         }
+        assertEquals("Point 01 kilometers in.", CuePhraseFormatter.formatSegments(
+            CueAnnouncement(CueTriggerMode.DISTANCE, 5.0, 0L, null, null, null, 0.0),
+            UserSettings(distanceUnit = DistanceUnit.KM, cueSpeakDistance = true, cueSpeakDuration = false, cueSpeakIntervalPace = false, cueSpeakAvgPace = false),
+        ).single().text)
+        assertEquals("Point 1 kilometers in.", CuePhraseFormatter.formatSegments(
+            CueAnnouncement(CueTriggerMode.DISTANCE, 95.0, 0L, null, null, null, 0.0),
+            UserSettings(distanceUnit = DistanceUnit.KM, cueSpeakDistance = true, cueSpeakDuration = false, cueSpeakIntervalPace = false, cueSpeakAvgPace = false),
+        ).single().text)
+        assertEquals("1 kilometer in.", CuePhraseFormatter.formatSegments(
+            CueAnnouncement(CueTriggerMode.DISTANCE, 999.0, 0L, null, null, null, 0.0),
+            UserSettings(distanceUnit = DistanceUnit.KM, cueSpeakDistance = true, cueSpeakDuration = false, cueSpeakIntervalPace = false, cueSpeakAvgPace = false),
+        ).single().text)
+        assertEquals("1 point 01 kilometers in.", CuePhraseFormatter.formatSegments(
+            CueAnnouncement(CueTriggerMode.DISTANCE, 1_005.0, 0L, null, null, null, 0.0),
+            UserSettings(distanceUnit = DistanceUnit.KM, cueSpeakDistance = true, cueSpeakDuration = false, cueSpeakIntervalPace = false, cueSpeakAvgPace = false),
+        ).single().text)
 
         val mileCases = listOf(
             0.0 to "0 miles",
@@ -92,6 +112,7 @@ class CuePhraseFormatterTest {
         assertEquals("1 minute per kilometer", CuePhraseFormatter.formatPace(60.0, DistanceUnit.KM, true))
         assertEquals("1 minute 1 second per kilometer", CuePhraseFormatter.formatPace(61.0, DistanceUnit.KM, true))
         assertEquals("5 minutes per kilometer", CuePhraseFormatter.formatPace(300.0, DistanceUnit.KM, true))
+        assertEquals("5 minutes per kilometer", CuePhraseFormatter.formatPace(299.6, DistanceUnit.KM, true))
         assertEquals("45 seconds per kilometer", CuePhraseFormatter.formatPace(45.0, DistanceUnit.KM, true))
         assertEquals("1 second per kilometer", CuePhraseFormatter.formatPace(0.4, DistanceUnit.KM, true))
         assertEquals("8 minutes 3 seconds per mile", CuePhraseFormatter.formatPace(300.0, DistanceUnit.MILE, true))
