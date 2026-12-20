@@ -48,8 +48,12 @@ test('Companion HTTP server handles redirects, dual-prefix routes, APK streaming
         assert.equal(resp.status, 200);
         assert.equal(resp.headers.get('x-content-type-options'), 'nosniff');
         assert.equal(resp.headers.get('referrer-policy'), 'no-referrer');
-        assert.ok((resp.headers.get('content-security-policy') || '').includes("default-src 'self'"));
+        const csp = resp.headers.get('content-security-policy') || '';
+        assert.ok(csp.includes("default-src 'self'"));
+        assert.ok(csp.includes("base-uri 'self'"));
         const html = await resp.text();
+        assert.ok(html.includes('<base href="/runtracker/" />'));
+        assert.equal(resp.headers.get('content-length'), String(Buffer.byteLength(html, 'utf8')));
         assert.ok(html.includes('./styles.css'));
         assert.ok(html.includes('./app.js'));
     }
@@ -145,6 +149,106 @@ test('Companion HTTP server handles redirects, dual-prefix routes, APK streaming
     const headHealthResp = await fetch(`${baseUrl}/runtracker/healthz`, { method: 'HEAD' });
     assert.equal(headHealthResp.status, 200);
     assert.equal((await headHealthResp.arrayBuffer()).byteLength, 0);
+});
+
+test('Tailscale Funnel stripped GET / injects <base href="/runtracker/"> with exact UTF-8 Content-Length and resolves all assets on both prefixes', async (t) => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'runtracker-tailscale-test-'));
+    const debugDir = path.join(tmpDir, 'debug');
+    await fs.mkdir(debugDir, { recursive: true });
+    await fs.writeFile(path.join(debugDir, 'app-debug.apk'), Buffer.from('PK\x03\x04tailscale-apk'));
+
+    const { server, baseUrl } = await startTestServer(tmpDir, '/runtracker');
+    t.after(async () => {
+        await new Promise((resolve) => server.close(resolve));
+        await fs.rm(tmpDir, { recursive: true, force: true });
+    });
+
+    // Simulate Tailscale Funnel stripping /runtracker when user opens https://example.ts.net/runtracker (no trailing slash)
+    const getResp = await fetch(`${baseUrl}/`);
+    assert.equal(getResp.status, 200);
+    const csp = getResp.headers.get('content-security-policy') || '';
+    assert.ok(csp.includes("base-uri 'self'"));
+
+    const html = await getResp.text();
+    const expectedByteLen = String(Buffer.byteLength(html, 'utf8'));
+    assert.equal(getResp.headers.get('content-length'), expectedByteLen);
+
+    // HEAD / and HEAD /runtracker/ must report identical Content-Length to GET /
+    for (const headPath of ['/', '/runtracker/', '/index.html', '/runtracker/index.html']) {
+        const headResp = await fetch(`${baseUrl}${headPath}`, { method: 'HEAD' });
+        assert.equal(headResp.status, 200, `Expected 200 for HEAD ${headPath}`);
+        assert.equal(headResp.headers.get('content-length'), expectedByteLen);
+        assert.equal((await headResp.arrayBuffer()).byteLength, 0);
+    }
+
+    const baseMatch = /<base\s+href="([^"]+)"\s*\/?>/i.exec(html);
+    assert.ok(baseMatch, 'Expected <base href="..."> tag in index.html');
+    assert.equal(baseMatch[1], '/runtracker/');
+    assert.ok(baseMatch.index < html.indexOf('./styles.css'), '<base> must precede relative stylesheet link');
+    assert.equal((html.match(/<base\b/gi) || []).length, 1);
+
+    // Browser resolves relative URLs against baseURI even when opened without a trailing slash
+    const pageUrlWithoutSlash = 'https://example.ts.net/runtracker';
+    const baseUri = new URL(baseMatch[1], pageUrlWithoutSlash);
+    assert.equal(baseUri.href, 'https://example.ts.net/runtracker/');
+
+    const apiResolved = new URL('./api/apks', baseUri);
+    assert.equal(apiResolved.pathname, '/runtracker/api/apks');
+    const apiResp = await fetch(`${baseUrl}${apiResolved.pathname}`);
+    assert.equal(apiResp.status, 200);
+    const apiPayload = await apiResp.json();
+    assert.equal(apiPayload.apks.length, 1);
+
+    const relativeTargets = [
+        './styles.css',
+        './app.js',
+        './api/apks',
+        apiPayload.apks[0].downloadPath,
+    ];
+    for (const rel of relativeTargets) {
+        const prefixedPath = new URL(rel, baseUri).pathname;
+        assert.ok(prefixedPath.startsWith('/runtracker/'), `Expected ${rel} to resolve under /runtracker/`);
+        const unprefixedPath = prefixedPath.slice('/runtracker'.length);
+
+        const prefixedResp = await fetch(`${baseUrl}${prefixedPath}`);
+        assert.equal(prefixedResp.status, 200, `Expected 200 for ${prefixedPath}`);
+        const unprefixedResp = await fetch(`${baseUrl}${unprefixedPath}`);
+        assert.equal(unprefixedResp.status, 200, `Expected 200 for ${unprefixedPath}`);
+
+        if (rel === './styles.css') {
+            const css = await prefixedResp.text();
+            assert.ok(css.includes('[hidden]'), 'styles.css must guard native [hidden] attribute');
+            assert.ok(css.includes('display: none !important'));
+        }
+    }
+
+    // app.js ES module import './lib/gpxSummary.mjs' resolves relative to /runtracker/app.js
+    const gpxModPath = new URL('./lib/gpxSummary.mjs', new URL('./app.js', baseUri)).pathname;
+    assert.equal(gpxModPath, '/runtracker/lib/gpxSummary.mjs');
+    assert.equal((await fetch(`${baseUrl}${gpxModPath}`)).status, 200);
+    assert.equal((await fetch(`${baseUrl}/lib/gpxSummary.mjs`)).status, 200);
+});
+
+test('Companion HTTP server with basePath "/" injects <base href="/"> with matching GET/HEAD Content-Length', async (t) => {
+    const missingDir = path.join(os.tmpdir(), `root-basepath-${Date.now()}`);
+    const { server, baseUrl } = await startTestServer(missingDir, '/');
+    t.after(async () => {
+        await new Promise((resolve) => server.close(resolve));
+    });
+
+    const getResp = await fetch(`${baseUrl}/`);
+    assert.equal(getResp.status, 200);
+    const html = await getResp.text();
+    const expectedByteLen = String(Buffer.byteLength(html, 'utf8'));
+    assert.ok(html.includes('<base href="/" />'));
+    assert.equal(html.includes('<base href="/runtracker/" />'), false);
+    assert.equal(getResp.headers.get('content-length'), expectedByteLen);
+    assert.ok((getResp.headers.get('content-security-policy') || '').includes("base-uri 'self'"));
+
+    const headResp = await fetch(`${baseUrl}/`, { method: 'HEAD' });
+    assert.equal(headResp.status, 200);
+    assert.equal(headResp.headers.get('content-length'), expectedByteLen);
+    assert.equal((await headResp.arrayBuffer()).byteLength, 0);
 });
 
 test('Companion HTTP server handles missing APK directory gracefully', async (t) => {
