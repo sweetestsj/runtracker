@@ -27,7 +27,7 @@ See [`docs/architecture.md`](docs/architecture.md) and [`docs/TESTING.md`](docs/
 
 ## Local Build & Tests
 
-Requires JDK 21, Android SDK 35 (`platforms;android-35`, `build-tools;35.0.0`), and Node 22 for web tests.
+Requires JDK 21, Android SDK 35 (`platforms;android-35`, `build-tools;35.0.0`, plus `build-tools;34.0.0` for AGP 8.7.3), and Node 22 for web tests.
 
 ```bash
 ./gradlew test
@@ -38,7 +38,7 @@ node --test web/test/*.test.mjs
 
 ## Docker Compose Runner & Companion Web Portal (Mac mini + Tailscale Funnel)
 
-Run unit tests and build Android APKs inside a reproducible JDK 21 + Android SDK 35 container (with persistent `gradle-cache` volume), then serve the Companion Web Portal & APK Hub behind Tailscale Funnel at `/runtracker`:
+Run unit tests and build Android APKs inside a reproducible `linux/amd64` JDK 21 + Android SDK 35 container (`runtracker-android-sdk:latest` with `build-tools;34.0.0` + `build-tools;35.0.0` and persistent `gradle-cache` volume—pinned to `linux/amd64` so AGP 8.7.3's `x86_64`-only `aapt2` works on Apple Silicon hosts), then serve the native multi-arch Companion Web Portal & APK Hub behind Tailscale Funnel at `/runtracker`:
 
 ```bash
 cd ~/projects
