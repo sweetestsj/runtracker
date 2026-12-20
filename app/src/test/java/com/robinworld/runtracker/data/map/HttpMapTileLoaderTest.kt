@@ -364,18 +364,24 @@ class HttpMapTileLoaderTest {
         // 2. Corrupt PNG & oversized file on disk while offline -> deleted and returns null
         running.set(false)
         serverSocket.close()
+        val offlineLoader = HttpMapTileLoader(
+            cacheDir = cacheDir,
+            baseUrlProvider = { listOf("http://127.0.0.1:1/unreachable.png") },
+            maxTileBytes = 256,
+        )
 
         val offlineCorruptKey = MapTileKey(MapTileStyle.DARK, zoom = 11, x = 11, y = 20)
         val offlineCorruptFile = File(styleDir, "11_11_20.png")
         offlineCorruptFile.writeBytes("<html>broken cached tile</html>".toByteArray())
-        assertNull(loader.loadTile(offlineCorruptKey))
+        assertNull(offlineLoader.loadTile(offlineCorruptKey))
         assertFalse("Corrupt offline cache file must be deleted", offlineCorruptFile.exists())
 
         val offlineOversizedKey = MapTileKey(MapTileStyle.DARK, zoom = 11, x = 12, y = 20)
         val offlineOversizedFile = File(styleDir, "11_12_20.png")
         offlineOversizedFile.writeBytes(validPng + ByteArray(512))
-        assertNull(loader.loadTile(offlineOversizedKey))
+        assertNull(offlineLoader.loadTile(offlineOversizedKey))
         assertFalse("Oversized offline cache file must be deleted", offlineOversizedFile.exists())
+        assertEquals(1, requestCount.get())
     }
 
     @Test
