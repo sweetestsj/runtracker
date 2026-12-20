@@ -15,9 +15,12 @@ import java.net.URL
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 
 interface MapTileLoader {
     suspend fun loadTile(key: MapTileKey): ImageBitmap?
@@ -58,9 +61,10 @@ class HttpMapTileLoader(
         if (maxDiskBytes > 0L) maxDiskBytes else DEFAULT_MAX_DISK_BYTES
 
     private val tilesRootDir: File = File(cacheDir, TILES_DIR_NAME)
+    private val loaderScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val memoryCache: LruCache<MapTileKey, ImageBitmap> =
         LruCache(maxMemoryTiles.coerceAtLeast(1))
-    private val inFlight: ConcurrentHashMap<MapTileKey, CompletableDeferred<ImageBitmap?>> =
+    private val inFlight: ConcurrentHashMap<MapTileKey, Deferred<ImageBitmap?>> =
         ConcurrentHashMap()
     private val diskLock = Any()
 
@@ -74,31 +78,27 @@ class HttpMapTileLoader(
 
         memoryCache.get(key)?.let { return it }
 
-        val newDeferred = CompletableDeferred<ImageBitmap?>()
+        val newDeferred = loaderScope.async(start = CoroutineStart.LAZY) {
+            try {
+                memoryCache.get(key) ?: loadFromDisk(key) ?: downloadAndCache(key)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        newDeferred.invokeOnCompletion {
+            inFlight.remove(key, newDeferred)
+        }
+
         val existing = inFlight.putIfAbsent(key, newDeferred)
         if (existing != null) {
+            newDeferred.cancel()
             return existing.await()
         }
 
-        return try {
-            memoryCache.get(key)?.let { cached ->
-                newDeferred.complete(cached)
-                return cached
-            }
-            val loaded = withContext(Dispatchers.IO) {
-                loadFromDisk(key) ?: downloadAndCache(key)
-            }
-            newDeferred.complete(loaded)
-            loaded
-        } catch (ce: CancellationException) {
-            newDeferred.complete(null)
-            throw ce
-        } catch (_: Throwable) {
-            newDeferred.complete(null)
-            null
-        } finally {
-            inFlight.remove(key, newDeferred)
-        }
+        newDeferred.start()
+        return newDeferred.await()
     }
 
     private fun tileFile(key: MapTileKey): File {
@@ -107,18 +107,26 @@ class HttpMapTileLoader(
     }
 
     private fun loadFromDisk(key: MapTileKey): ImageBitmap? {
+        val file = tileFile(key)
         return try {
-            val file = tileFile(key)
             if (!file.isFile) return null
             val fileLen = file.length()
-            if (fileLen < MIN_PNG_BYTES || fileLen > safeMaxTileBytes) return null
+            if (fileLen < MIN_PNG_BYTES || fileLen > safeMaxTileBytes) {
+                runCatching { file.delete() }
+                return null
+            }
             val bytes = file.readBytes()
-            val image = decodeValidatedPng(bytes) ?: return null
+            val image = decodeValidatedPng(bytes)
+            if (image == null) {
+                runCatching { file.delete() }
+                return null
+            }
             memoryCache.put(key, image)
             image
         } catch (_: OutOfMemoryError) {
             null
         } catch (_: Throwable) {
+            runCatching { if (file.isFile) file.delete() }
             null
         }
     }
@@ -145,38 +153,59 @@ class HttpMapTileLoader(
     }
 
     private fun fetchTileBytes(rawUrl: String): ByteArray? {
-        var connection: HttpURLConnection? = null
-        return try {
-            val url = URL(rawUrl)
-            if (url.protocol != "https" && url.protocol != "http") return null
-            connection = (url.openConnection() as? HttpURLConnection) ?: return null
-            connection.requestMethod = "GET"
-            connection.connectTimeout = safeConnectTimeoutMs
-            connection.readTimeout = safeReadTimeoutMs
-            connection.useCaches = false
-            connection.instanceFollowRedirects = true
-            connection.setRequestProperty("User-Agent", USER_AGENT)
-            connection.setRequestProperty("Accept", "image/png")
+        var currentUrl = rawUrl
+        var redirectsFollowed = 0
+        while (redirectsFollowed <= MAX_REDIRECTS) {
+            var connection: HttpURLConnection? = null
+            try {
+                val url = URL(currentUrl)
+                if (url.protocol != "https" && url.protocol != "http") return null
+                connection = (url.openConnection() as? HttpURLConnection) ?: return null
+                connection.requestMethod = "GET"
+                connection.connectTimeout = safeConnectTimeoutMs
+                connection.readTimeout = safeReadTimeoutMs
+                connection.useCaches = false
+                connection.instanceFollowRedirects = false
+                connection.setRequestProperty("User-Agent", USER_AGENT)
+                connection.setRequestProperty("Accept", "image/png")
 
-            if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+                val code = connection.responseCode
+                if (code == HttpURLConnection.HTTP_MOVED_PERM ||
+                    code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                    code == HttpURLConnection.HTTP_SEE_OTHER ||
+                    code == HTTP_TEMP_REDIRECT ||
+                    code == HTTP_PERM_REDIRECT
+                ) {
+                    val location = connection.getHeaderField("Location") ?: return null
+                    val nextUrl = URL(url, location)
+                    if (nextUrl.protocol != "https" && nextUrl.protocol != "http") return null
+                    if (url.protocol == "https" && nextUrl.protocol != "https") return null
+                    currentUrl = nextUrl.toString()
+                    redirectsFollowed++
+                    continue
+                }
+
+                if (code != HttpURLConnection.HTTP_OK) {
+                    return null
+                }
+
+                val contentLength = connection.contentLength
+                if (contentLength > safeMaxTileBytes) {
+                    return null
+                }
+
+                return connection.inputStream.use { stream ->
+                    readBoundedBytes(stream, safeMaxTileBytes)
+                }
+            } catch (_: OutOfMemoryError) {
                 return null
-            }
-
-            val contentLength = connection.contentLength
-            if (contentLength > safeMaxTileBytes) {
+            } catch (_: Throwable) {
                 return null
+            } finally {
+                connection?.disconnect()
             }
-
-            connection.inputStream.use { stream ->
-                readBoundedBytes(stream, safeMaxTileBytes)
-            }
-        } catch (_: OutOfMemoryError) {
-            null
-        } catch (_: Throwable) {
-            null
-        } finally {
-            connection?.disconnect()
         }
+        return null
     }
 
     private fun readBoundedBytes(stream: InputStream, maxBytes: Int): ByteArray? {
@@ -265,6 +294,9 @@ class HttpMapTileLoader(
 
         private const val BUFFER_SIZE_BYTES: Int = 4096
         private const val MIN_PNG_BYTES: Int = 24
+        private const val MAX_REDIRECTS: Int = 3
+        private const val HTTP_TEMP_REDIRECT: Int = 307
+        private const val HTTP_PERM_REDIRECT: Int = 308
         private val PNG_SIGNATURE: ByteArray = byteArrayOf(
             0x89.toByte(),
             0x50,

@@ -61,6 +61,7 @@ class HttpMapTileLoaderTest {
         val contentType: String = "image/png",
         val body: ByteArray,
         val gate: CountDownLatch? = null,
+        val location: String? = null,
     )
 
     @Before
@@ -93,8 +94,10 @@ class HttpMapTileLoaderTest {
                         val reply = handler.get().invoke(path)
                         reply.gate?.await(3, TimeUnit.SECONDS)
                         val reason = if (reply.status == 200) "OK" else "Error"
+                        val locationHeader = reply.location?.let { "Location: $it\r\n" }.orEmpty()
                         val headers = "HTTP/1.1 ${reply.status} $reason\r\n" +
                             "Content-Type: ${reply.contentType}\r\n" +
+                            locationHeader +
                             "Content-Length: ${reply.body.size}\r\n" +
                             "Connection: close\r\n\r\n"
                         runCatching {
@@ -302,6 +305,115 @@ class HttpMapTileLoaderTest {
         assertFalse("Oldest tile must be evicted", "10_1_1.png" in remaining)
         assertTrue("10_2_1.png" in remaining)
         assertTrue("10_3_1.png" in remaining)
+    }
+
+    @Test
+    fun `cancelling first caller does not poison shared in-flight tile fetch for second caller`() = runBlocking {
+        val cacheDir = tempFolder.newFolder("cancel_isolation_cache")
+        val key = MapTileKey(MapTileStyle.DARK, zoom = 15, x = 5241, y = 12664)
+        val firstHitLatch = CountDownLatch(1)
+        val releaseGate = CountDownLatch(1)
+
+        handler.set {
+            firstHitLatch.countDown()
+            HttpReply(200, body = validPng, gate = releaseGate)
+        }
+
+        val loader = HttpMapTileLoader(
+            cacheDir = cacheDir,
+            baseUrlProvider = { listOf("${serverBase()}/cancel/${it.zoom}/${it.x}/${it.y}.png") },
+        )
+
+        val caller1 = async(Dispatchers.Default) { loader.loadTile(key) }
+        assertTrue("First HTTP request never arrived", firstHitLatch.await(3, TimeUnit.SECONDS))
+
+        val caller2 = async(Dispatchers.Default) { loader.loadTile(key) }
+        caller1.cancel()
+        caller1.join()
+        assertTrue(caller1.isCancelled)
+
+        releaseGate.countDown()
+        val result2 = caller2.await()
+
+        assertNotNull("Caller 2 must receive decoded ImageBitmap after Caller 1 cancels", result2)
+        assertSame(result2, loader.getMemoryCached(key))
+        assertEquals(1, requestCount.get())
+    }
+
+    @Test
+    fun `corrupt and oversized disk cache files are deleted and re-fetched when online`() = runBlocking {
+        val cacheDir = tempFolder.newFolder("corrupt_disk_cache")
+        val styleDir = File(cacheDir, "map_tiles/dark").apply { mkdirs() }
+
+        // 1. Corrupt PNG on disk while online -> deleted & re-fetched
+        val onlineKey = MapTileKey(MapTileStyle.DARK, zoom = 11, x = 10, y = 20)
+        val onlineFile = File(styleDir, "11_10_20.png")
+        onlineFile.writeBytes("corrupt-not-a-valid-png-payload-12345".toByteArray())
+
+        val loader = HttpMapTileLoader(
+            cacheDir = cacheDir,
+            baseUrlProvider = { listOf("${serverBase()}/refetch/${it.x}.png") },
+            maxTileBytes = 256,
+        )
+        val refetched = loader.loadTile(onlineKey)
+        assertNotNull(refetched)
+        assertEquals(1, requestCount.get())
+        assertTrue(onlineFile.isFile)
+        assertTrue(HttpMapTileLoader.hasValidPngHeader(onlineFile.readBytes()))
+
+        // 2. Corrupt PNG & oversized file on disk while offline -> deleted and returns null
+        running.set(false)
+        serverSocket.close()
+
+        val offlineCorruptKey = MapTileKey(MapTileStyle.DARK, zoom = 11, x = 11, y = 20)
+        val offlineCorruptFile = File(styleDir, "11_11_20.png")
+        offlineCorruptFile.writeBytes("<html>broken cached tile</html>".toByteArray())
+        assertNull(loader.loadTile(offlineCorruptKey))
+        assertFalse("Corrupt offline cache file must be deleted", offlineCorruptFile.exists())
+
+        val offlineOversizedKey = MapTileKey(MapTileStyle.DARK, zoom = 11, x = 12, y = 20)
+        val offlineOversizedFile = File(styleDir, "11_12_20.png")
+        offlineOversizedFile.writeBytes(validPng + ByteArray(512))
+        assertNull(loader.loadTile(offlineOversizedKey))
+        assertFalse("Oversized offline cache file must be deleted", offlineOversizedFile.exists())
+    }
+
+    @Test
+    fun `unwritable cacheDir still downloads and caches tile in memory without throwing`() = runBlocking {
+        // Using a regular file as cacheDir deterministically prevents directory creation even as root
+        val notADirectory = tempFolder.newFile("unwritable_cache_file")
+        val key = MapTileKey(MapTileStyle.LIGHT, zoom = 13, x = 1310, y = 3166)
+        val loader = HttpMapTileLoader(
+            cacheDir = notADirectory,
+            baseUrlProvider = { listOf("${serverBase()}/memonly/${it.x}.png") },
+        )
+
+        val tile = loader.loadTile(key)
+        assertNotNull(tile)
+        assertSame(tile, loader.getMemoryCached(key))
+        assertSame(tile, loader.loadTile(key))
+        assertEquals(1, requestCount.get())
+    }
+
+    @Test
+    fun `HTTP 301 and 302 redirects to file scheme fail closed to null`() = runBlocking {
+        val cacheDir = tempFolder.newFolder("redirect_cache")
+        val loader = HttpMapTileLoader(
+            cacheDir = cacheDir,
+            baseUrlProvider = { listOf("${serverBase()}/redir/${it.x}") },
+        )
+
+        handler.set {
+            HttpReply(301, contentType = "text/plain", body = ByteArray(0), location = "file:///etc/passwd")
+        }
+        assertNull(loader.loadTile(MapTileKey(MapTileStyle.DARK, zoom = 10, x = 1, y = 2)))
+        assertFalse(File(cacheDir, "map_tiles/dark/10_1_2.png").exists())
+
+        handler.set {
+            HttpReply(302, contentType = "text/plain", body = ByteArray(0), location = "file:///etc/passwd")
+        }
+        assertNull(loader.loadTile(MapTileKey(MapTileStyle.DARK, zoom = 10, x = 2, y = 2)))
+        assertFalse(File(cacheDir, "map_tiles/dark/10_2_2.png").exists())
     }
 
     private companion object {

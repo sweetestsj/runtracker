@@ -280,10 +280,13 @@ class WebMercatorProjectionTest {
         )
 
         assertTrue(WebMercatorProjection.isValidTileKey(k0))
+        assertFalse(WebMercatorProjection.isValidTileKey(MapTileKey(MapTileStyle.DARK, zoom = -1, x = 0, y = 0)))
         assertFalse(WebMercatorProjection.isValidTileKey(MapTileKey(MapTileStyle.DARK, zoom = 1, x = 0, y = 0)))
         assertFalse(WebMercatorProjection.isValidTileKey(MapTileKey(MapTileStyle.DARK, zoom = 19, x = 0, y = 0)))
+        assertFalse(WebMercatorProjection.isValidTileKey(MapTileKey(MapTileStyle.DARK, zoom = 22, x = 0, y = 0)))
         assertFalse(WebMercatorProjection.isValidTileKey(MapTileKey(MapTileStyle.DARK, zoom = 4, x = -1, y = 0)))
-        assertFalse(WebMercatorProjection.isValidTileKey(MapTileKey(MapTileStyle.DARK, zoom = 4, x = 16, y = 0)))
-        assertFalse(WebMercatorProjection.isValidTileKey(MapTileKey(MapTileStyle.DARK, zoom = 4, x = 0, y = 16)))
+        assertFalse(WebMercatorProjection.isValidTileKey(MapTileKey(MapTileStyle.DARK, zoom = 4, x = 0, y = -1)))
+        assertFalse(WebMercatorProjection.isValidTileKey(MapTileKey(MapTileStyle.DARK, zoom = 4, x = 1 shl 4, y = 0)))
+        assertFalse(WebMercatorProjection.isValidTileKey(MapTileKey(MapTileStyle.DARK, zoom = 4, x = 0, y = 1 shl 4)))
     }
 }
