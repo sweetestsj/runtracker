@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -542,6 +542,119 @@ test('install-mac-autodeploy.sh generates valid escaped plist idempotently, supp
         false,
         'Must not write a stray plist when launchctl is unavailable',
     );
+});
+
+test('mac-auto-deploy.sh serializes concurrent stale-lock reclamation via .reclaim mutex with zero overlap', async (t) => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'runtracker-autodeploy-race-'));
+    const bareOrigin = path.join(tmpDir, 'origin.git');
+    const seedWork = path.join(tmpDir, 'seed');
+    const deployedWork = path.join(tmpDir, 'deployed');
+    const lockRoot = path.join(tmpDir, 'locks');
+    const lockDir = path.join(lockRoot, 'deploy.lock');
+    const reclaimDir = `${lockDir}.reclaim`;
+    const inFlightDir = path.join(tmpDir, 'in-flight');
+    const raceLog = path.join(tmpDir, 'race.log');
+    t.after(async () => {
+        await fs.rm(tmpDir, { recursive: true, force: true });
+    });
+
+    await fs.mkdir(lockRoot, { recursive: true });
+
+    const gitEnv = {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'Test User',
+        GIT_AUTHOR_EMAIL: 'test@example.com',
+        GIT_COMMITTER_NAME: 'Test User',
+        GIT_COMMITTER_EMAIL: 'test@example.com',
+    };
+    const runGit = (args, cwd) => {
+        const res = spawnSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' });
+        assert.equal(res.status, 0, `git ${args.join(' ')} failed: ${res.stderr}`);
+        return res.stdout.trim();
+    };
+
+    runGit(['init', '--bare', '-b', 'main', bareOrigin], tmpDir);
+    runGit(['clone', bareOrigin, seedWork], tmpDir);
+    await fs.writeFile(path.join(seedWork, 'VERSION'), '1\n', 'utf8');
+    runGit(['add', 'VERSION'], seedWork);
+    runGit(['commit', '-m', 'initial commit'], seedWork);
+    runGit(['push', '-u', 'origin', 'main'], seedWork);
+
+    runGit(['clone', bareOrigin, deployedWork], tmpDir);
+
+    await fs.writeFile(path.join(seedWork, 'VERSION'), '2\n', 'utf8');
+    runGit(['add', 'VERSION'], seedWork);
+    runGit(['commit', '-m', 'second commit'], seedWork);
+    runGit(['push', 'origin', 'main'], seedWork);
+    const newShortSha = runGit(['rev-parse', '--short', 'HEAD'], seedWork);
+
+    const runAsync = (script, env) =>
+        new Promise((resolve) => {
+            const child = spawn('bash', ['-c', script, '_', DEPLOY_SCRIPT], { env });
+            let stdout = '';
+            let stderr = '';
+            child.stdout.on('data', (chunk) => { stdout += chunk; });
+            child.stderr.on('data', (chunk) => { stderr += chunk; });
+            child.on('close', (code) => resolve({ code, stdout, stderr }));
+        });
+
+    const raceWrapper = `
+        docker() {
+            if [ "\${1:-}" = "info" ]; then return 0; fi
+            printf 'ENTER %s\\n' "$$" >> "$RACE_LOG"
+            if ! mkdir "$IN_FLIGHT_DIR" 2>/dev/null; then
+                printf 'OVERLAP %s\\n' "$$" >> "$RACE_LOG"
+            fi
+            sleep 0.25
+            rmdir "$IN_FLIGHT_DIR" 2>/dev/null || true
+            return 0
+        }
+        export -f docker
+        exec "$1"
+    `;
+    const baseEnv = {
+        ...process.env,
+        RUNTRACKER_REPO_DIR: deployedWork,
+        RUNTRACKER_LOCK_DIR: lockDir,
+        RACE_LOG: raceLog,
+        IN_FLIGHT_DIR: inFlightDir,
+    };
+
+    // 1. Fresh active .reclaim mutex blocks stealing even a stale main lock
+    await fs.mkdir(lockDir, { recursive: true });
+    await fs.writeFile(path.join(lockDir, 'pid'), `${getDeadPid()}\n`, 'utf8');
+    await fs.mkdir(reclaimDir, { recursive: true });
+    await fs.writeFile(path.join(reclaimDir, 'pid'), `${process.pid}\n`, 'utf8');
+
+    const blockedRes = await runAsync(raceWrapper, baseEnv);
+    assert.equal(blockedRes.code, 0, blockedRes.stderr);
+    assert.equal(
+        await fs.access(raceLog).then(() => true).catch(() => false),
+        false,
+        'Active .reclaim mutex must prevent reclaiming main lock',
+    );
+
+    // 2. Replace .reclaim with an aged empty mutex and spawn two concurrent deployers against the stale lock
+    await fs.rm(path.join(reclaimDir, 'pid'), { force: true });
+    const tenMinAgo = new Date(Date.now() - 600_000);
+    await fs.utimes(reclaimDir, tenMinAgo, tenMinAgo);
+
+    const [resA, resB] = await Promise.all([
+        runAsync(raceWrapper, baseEnv),
+        runAsync(raceWrapper, baseEnv),
+    ]);
+    assert.equal(resA.code, 0, resA.stderr);
+    assert.equal(resB.code, 0, resB.stderr);
+
+    const logLines = (await fs.readFile(raceLog, 'utf8')).trim().split('\n').filter(Boolean);
+    const enters = logLines.filter((line) => line.startsWith('ENTER '));
+    const overlaps = logLines.filter((line) => line.startsWith('OVERLAP '));
+    assert.equal(enters.length, 1, `Expected exactly 1 docker compose entry, got: ${logLines.join(', ')}`);
+    assert.equal(overlaps.length, 0, `Expected zero overlap, got: ${logLines.join(', ')}`);
+    assert.equal(runGit(['rev-parse', '--short', 'HEAD'], deployedWork), newShortSha);
+
+    const remainingLocks = await fs.readdir(lockRoot);
+    assert.deepEqual(remainingLocks, [], `Expected clean lock dir with no leftover locks, got: ${remainingLocks}`);
 });
 
 test('docker-compose.yml binds web to 127.0.0.1 and passes BUILD_SHA', async () => {

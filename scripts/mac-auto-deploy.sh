@@ -116,15 +116,28 @@ if [ -z "$STATE_FILE" ]; then
     esac
 fi
 
+RECLAIM_LOCK="${LOCK_DIR}.reclaim"
 LOCK_ACQUIRED=0
+RECLAIM_LOCK_ACQUIRED=0
+
+release_dir_lock() {
+    local target="$1"
+    local owner_pid
+    owner_pid="$(cat -- "${target}/pid" 2>/dev/null || true)"
+    if [ -z "$owner_pid" ] || [ "$owner_pid" = "$$" ]; then
+        rm -f -- "${target}/pid" "${target}/pid.$$" 2>/dev/null || true
+        rmdir -- "$target" 2>/dev/null || true
+    fi
+}
+
 cleanup() {
+    if [ "$RECLAIM_LOCK_ACQUIRED" -eq 1 ]; then
+        release_dir_lock "$RECLAIM_LOCK"
+        RECLAIM_LOCK_ACQUIRED=0
+    fi
     if [ "$LOCK_ACQUIRED" -eq 1 ]; then
-        local owner_pid
-        owner_pid="$(cat -- "${LOCK_DIR}/pid" 2>/dev/null || true)"
-        if [ -z "$owner_pid" ] || [ "$owner_pid" = "$$" ]; then
-            rm -f -- "${LOCK_DIR}/pid" "${LOCK_DIR}/pid.$$" 2>/dev/null || true
-            rmdir -- "$LOCK_DIR" 2>/dev/null || true
-        fi
+        release_dir_lock "$LOCK_DIR"
+        LOCK_ACQUIRED=0
     fi
 }
 trap cleanup EXIT
@@ -164,10 +177,11 @@ path_mtime_epoch() {
     return 1
 }
 
-is_lock_stale() {
-    if [ -f "${LOCK_DIR}/pid" ]; then
+is_dir_lock_stale() {
+    local target="$1"
+    if [ -f "${target}/pid" ]; then
         local existing_pid
-        existing_pid="$(cat -- "${LOCK_DIR}/pid" 2>/dev/null || true)"
+        existing_pid="$(cat -- "${target}/pid" 2>/dev/null || true)"
         if [[ "$existing_pid" =~ ^[1-9][0-9]*$ ]]; then
             if is_pid_alive "$existing_pid"; then
                 return 1
@@ -179,7 +193,7 @@ is_lock_stale() {
     # Missing, empty, or corrupt pid file: reclaim only once lock age >= STALE_LOCK_SECONDS.
     local now mtime
     now="$(date +%s)"
-    if mtime="$(path_mtime_epoch "$LOCK_DIR")"; then
+    if mtime="$(path_mtime_epoch "$target")"; then
         if [ $((now - mtime)) -ge "$STALE_LOCK_SECONDS" ]; then
             return 0
         fi
@@ -187,41 +201,83 @@ is_lock_stale() {
     return 1
 }
 
-reclaim_stale_lock() {
-    local stale_path="${LOCK_DIR}.stale.$$"
+reclaim_stale_dir() {
+    local target="$1"
+    local stale_path="${target}.stale.$$"
     local idx=0
     while [ -e "$stale_path" ]; do
         idx=$((idx + 1))
-        stale_path="${LOCK_DIR}.stale.$$.${idx}"
+        stale_path="${target}.stale.$$.${idx}"
     done
     # Atomically rename before deleting so competing processes cannot delete a live lock.
-    if mv -- "$LOCK_DIR" "$stale_path" 2>/dev/null; then
+    if mv -- "$target" "$stale_path" 2>/dev/null; then
         rm -rf -- "$stale_path" 2>/dev/null || true
         return 0
     fi
     return 1
 }
 
-write_lock_pid() {
-    printf '%s\n' "$$" > "${LOCK_DIR}/pid.$$"
-    mv -f -- "${LOCK_DIR}/pid.$$" "${LOCK_DIR}/pid"
+write_dir_pid() {
+    local target="$1"
+    printf '%s\n' "$$" > "${target}/pid.$$"
+    mv -f -- "${target}/pid.$$" "${target}/pid"
+}
+
+acquire_reclaim_lock() {
+    if mkdir -- "$RECLAIM_LOCK" 2>/dev/null; then
+        RECLAIM_LOCK_ACQUIRED=1
+        write_dir_pid "$RECLAIM_LOCK"
+        return 0
+    fi
+
+    if is_dir_lock_stale "$RECLAIM_LOCK" && reclaim_stale_dir "$RECLAIM_LOCK"; then
+        if mkdir -- "$RECLAIM_LOCK" 2>/dev/null; then
+            RECLAIM_LOCK_ACQUIRED=1
+            write_dir_pid "$RECLAIM_LOCK"
+            return 0
+        fi
+    fi
+
+    return 1
+}
+
+release_reclaim_lock() {
+    if [ "$RECLAIM_LOCK_ACQUIRED" -eq 1 ]; then
+        release_dir_lock "$RECLAIM_LOCK"
+        RECLAIM_LOCK_ACQUIRED=0
+    fi
 }
 
 acquire_lock() {
     if mkdir -- "$LOCK_DIR" 2>/dev/null; then
         LOCK_ACQUIRED=1
-        write_lock_pid
+        write_dir_pid "$LOCK_DIR"
         return 0
     fi
 
-    if is_lock_stale && reclaim_stale_lock; then
+    # Serialize stale-lock check + reclaim + re-acquire + PID write with RECLAIM_LOCK
+    # so two processes seeing the same dead PID can never delete each other's live lock.
+    if ! acquire_reclaim_lock; then
+        return 1
+    fi
+
+    if mkdir -- "$LOCK_DIR" 2>/dev/null; then
+        LOCK_ACQUIRED=1
+        write_dir_pid "$LOCK_DIR"
+        release_reclaim_lock
+        return 0
+    fi
+
+    if is_dir_lock_stale "$LOCK_DIR" && reclaim_stale_dir "$LOCK_DIR"; then
         if mkdir -- "$LOCK_DIR" 2>/dev/null; then
             LOCK_ACQUIRED=1
-            write_lock_pid
+            write_dir_pid "$LOCK_DIR"
+            release_reclaim_lock
             return 0
         fi
     fi
 
+    release_reclaim_lock
     return 1
 }
 
