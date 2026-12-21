@@ -13,8 +13,10 @@ let currentUnit = 'KM';
 let currentSummary = null;
 let selectedBackupRunIndex = 0;
 let apkLoadGen = 0;
+let voicePackLoadGen = 0;
 let fileParseGen = 0;
 let lastApkSignature = null;
+let lastVoicePackSignature = null;
 
 const unitKmBtn = document.getElementById('unit-km-btn');
 const unitMileBtn = document.getElementById('unit-mile-btn');
@@ -22,6 +24,10 @@ const refreshApksBtn = document.getElementById('refresh-apks-btn');
 const apkStatusEl = document.getElementById('apk-status');
 const apkListEl = document.getElementById('apk-list');
 const apkEmptyEl = document.getElementById('apk-empty');
+const refreshVoicePacksBtn = document.getElementById('refresh-voice-packs-btn');
+const voicePackStatusEl = document.getElementById('voice-pack-status');
+const voicePackListEl = document.getElementById('voice-pack-list');
+const voicePackEmptyEl = document.getElementById('voice-pack-empty');
 const serverPathBadgeEl = document.getElementById('server-path-badge');
 
 const dropzoneEl = document.getElementById('dropzone');
@@ -188,6 +194,77 @@ async function loadApks() {
     }
 }
 
+function renderVoicePacks(packs) {
+    const signature = JSON.stringify(
+        packs.map((p) => [p.packId, p.displayName, p.personName, p.clipCount, p.sizeBytes, p.createdAtIso]),
+    );
+    if (signature === lastVoicePackSignature) return;
+    lastVoicePackSignature = signature;
+    voicePackListEl.replaceChildren();
+
+    if (packs.length === 0) {
+        voicePackStatusEl.textContent = '0 custom voice packs available.';
+        voicePackEmptyEl.classList.remove('hidden');
+        return;
+    }
+
+    voicePackEmptyEl.classList.add('hidden');
+    voicePackStatusEl.textContent = `${packs.length} voice pack${packs.length === 1 ? '' : 's'} ready for offline import.`;
+
+    for (const pack of packs) {
+        const row = document.createElement('div');
+        row.className = 'apk-item';
+
+        const info = document.createElement('div');
+        const titleRow = document.createElement('div');
+        titleRow.className = 'apk-title-row';
+
+        const nameEl = document.createElement('span');
+        nameEl.className = 'apk-name';
+        nameEl.textContent = pack.displayName || pack.packId;
+
+        const badge = document.createElement('span');
+        badge.className = 'pill-badge';
+        badge.textContent = pack.personName || pack.personId || 'voice';
+
+        titleRow.append(nameEl, badge);
+
+        const meta = document.createElement('p');
+        meta.className = 'apk-meta';
+        meta.textContent = `${pack.clipCount || 0} clips • ${formatFileSize(pack.sizeBytes)} • Created ${formatDateIso(pack.createdAtIso)}`;
+
+        info.append(titleRow, meta);
+
+        const downloadLink = document.createElement('a');
+        downloadLink.className = 'btn-primary';
+        downloadLink.href = pack.downloadPath;
+        downloadLink.setAttribute('download', pack.filename || `${pack.packId}.zip`);
+        downloadLink.textContent = 'Download Pack';
+
+        row.append(info, downloadLink);
+        voicePackListEl.appendChild(row);
+    }
+}
+
+async function loadVoicePacks() {
+    const gen = ++voicePackLoadGen;
+    voicePackStatusEl.textContent = 'Refreshing voice packs...';
+    try {
+        const resp = await fetch('./api/voice-packs', { cache: 'no-store' });
+        if (gen !== voicePackLoadGen) return;
+        if (!resp.ok) {
+            throw new Error(`HTTP ${resp.status}`);
+        }
+        const payload = await resp.json();
+        if (gen !== voicePackLoadGen) return;
+        renderVoicePacks(Array.isArray(payload.voicePacks) ? payload.voicePacks : []);
+    } catch {
+        if (gen !== voicePackLoadGen) return;
+        voicePackStatusEl.textContent = 'Unable to load custom voice packs from server.';
+        voicePackEmptyEl.classList.remove('hidden');
+    }
+}
+
 function renderSummary() {
     if (!currentSummary) {
         viewerOutputEl.classList.add('hidden');
@@ -324,6 +401,7 @@ function setUnit(nextUnit) {
 unitKmBtn.addEventListener('click', () => setUnit('KM'));
 unitMileBtn.addEventListener('click', () => setUnit('MILE'));
 refreshApksBtn.addEventListener('click', () => loadApks());
+refreshVoicePacksBtn.addEventListener('click', () => loadVoicePacks());
 
 clearFileBtn.addEventListener('click', () => {
     fileParseGen++;
@@ -362,3 +440,4 @@ dropzoneEl.addEventListener('keydown', (ev) => {
 });
 
 loadApks();
+loadVoicePacks();

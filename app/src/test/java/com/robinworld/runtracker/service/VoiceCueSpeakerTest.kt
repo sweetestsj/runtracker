@@ -5,14 +5,20 @@ import android.media.AudioAttributes
 import android.media.AudioManager
 import android.speech.tts.TextToSpeech
 import androidx.test.core.app.ApplicationProvider
+import com.robinworld.runtracker.data.audio.InstalledVoicePack
+import com.robinworld.runtracker.data.audio.VoicePackLookup
 import com.robinworld.runtracker.data.prefs.CueTriggerMode
 import com.robinworld.runtracker.data.prefs.DistanceUnit
 import com.robinworld.runtracker.data.prefs.UserSettings
 import com.robinworld.runtracker.data.prefs.VoiceGender
 import com.robinworld.runtracker.data.prefs.VoiceTone
+import com.robinworld.runtracker.domain.audio.CanonicalVoiceClipKeys
 import com.robinworld.runtracker.domain.audio.CueAnnouncement
 import com.robinworld.runtracker.domain.audio.CueSpeechSegment
+import com.robinworld.runtracker.domain.audio.RunEventType
+import com.robinworld.runtracker.domain.audio.VoicePackManifest
 import com.robinworld.runtracker.domain.audio.VoiceProfileSelector
+import java.io.File
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -686,5 +692,129 @@ class VoiceCueSpeakerTest {
         shadow3.onInitListener.onInit(TextToSpeech.SUCCESS)
         assertTrue("Shutdown pending cue must never replay on async onInit", shadow3.spokenTextList.isEmpty())
         assertFalse(focus3.active)
+    }
+
+    @Test
+    fun `custom voice pack plays clips with focus ducking falls back to TTS on missing or duration or failure and stops on mute`() {
+        val packDir = File(ApplicationProvider.getApplicationContext<Context>().cacheDir, "test_voice_pack_${System.nanoTime()}")
+        packDir.mkdirs()
+        try {
+            val clipsMap = LinkedHashMap<String, String>()
+            for (key in CanonicalVoiceClipKeys.ALL_KEYS) {
+                val filename = "$key.wav"
+                File(packDir, filename).writeBytes(byteArrayOf(0x52, 0x49, 0x46, 0x46))
+                clipsMap[key] = filename
+            }
+            val pack = InstalledVoicePack(
+                manifest = VoicePackManifest(1, "alex-coach", "Coach Alex", "alex-kim", "Alex Kim", "2026-12-20T00:00:00Z", clipsMap),
+                directory = packDir,
+                availableClipKeys = CanonicalVoiceClipKeys.ALL_KEYS,
+            )
+            val lookup = object : VoicePackLookup {
+                var activePack: InstalledVoicePack? = pack
+                override fun getPack(packId: String): InstalledVoicePack? =
+                    activePack?.takeIf { it.manifest.packId == packId }
+            }
+            val fakeClipPlayer = object : VoiceClipPlayer {
+                var lastSteps: List<ClipPlaybackFileStep>? = null
+                var lastId: String? = null
+                var lastListener: UtteranceListener? = null
+                var playCalls = 0
+                var stopCalls = 0
+                var shutdownCalls = 0
+                var shouldFail = false
+
+                override fun playSteps(
+                    steps: List<ClipPlaybackFileStep>,
+                    utteranceId: String,
+                    listener: UtteranceListener,
+                ): Boolean {
+                    if (shouldFail) return false
+                    playCalls++
+                    lastSteps = steps
+                    lastId = utteranceId
+                    lastListener = listener
+                    return true
+                }
+
+                override fun stop() {
+                    stopCalls++
+                }
+
+                override fun shutdown() {
+                    shutdownCalls++
+                }
+            }
+            val fakeTts = FakeTtsEngine()
+            val focus = CountingAudioFocusController()
+            val speaker = VoiceCueSpeaker(fakeTts, focus, lookup, fakeClipPlayer)
+
+            val packSettings = UserSettings(
+                distanceUnit = DistanceUnit.KM,
+                cueSpeakDistance = true,
+                cueSpeakDuration = false,
+                cueSpeakIntervalPace = true,
+                cueSpeakAvgPace = true,
+                cueSpeakElevationGain = false,
+                cueVoicePackId = "alex-coach",
+            )
+            val announcement = CueAnnouncement(
+                triggerMode = CueTriggerMode.DISTANCE,
+                distanceMeters = 250.0,
+                durationMs = 75_000L,
+                intervalPaceSecPerKm = 298.0,
+                avgPaceSecPerKm = 301.0,
+                currentPaceSecPerKm = null,
+                elevationGainMeters = 0.0,
+            )
+
+            // 1. Plays custom pack clips (no TTS call), holds focus until onDone
+            speaker.speakAnnouncement(announcement, packSettings)
+            assertEquals(1, fakeClipPlayer.playCalls)
+            assertEquals(0, fakeTts.spokenItems.size)
+            assertTrue(fakeClipPlayer.lastSteps!!.any { it.pauseMs == 350L })
+            assertTrue(focus.active)
+            fakeClipPlayer.lastListener!!.onDone(fakeClipPlayer.lastId!!)
+            assertFalse(focus.active)
+
+            // 2. Run event uses custom voice pack
+            speaker.speakRunEvent(RunEventType.START, packSettings)
+            assertEquals(2, fakeClipPlayer.playCalls)
+            assertEquals("run_started.wav", fakeClipPlayer.lastSteps!!.single().file!!.name)
+            assertTrue(focus.active)
+
+            // 3. Mute stops clip player and abandons focus cleanly
+            speaker.setMuted(true)
+            assertFalse(focus.active)
+            assertTrue(fakeClipPlayer.stopCalls >= 1)
+            speaker.setMuted(false)
+
+            // 4. Duration enabled -> seamless TTS fallback
+            speaker.speakAnnouncement(announcement, packSettings.copy(cueSpeakDuration = true))
+            assertEquals(2, fakeClipPlayer.playCalls)
+            assertEquals(1, fakeTts.spokenItems.size)
+            fakeTts.listener!!.onDone(fakeTts.spokenItems.last().first)
+
+            // 5. Clip player returns false -> seamless TTS fallback
+            fakeClipPlayer.shouldFail = true
+            speaker.speakAnnouncement(announcement, packSettings)
+            assertEquals(2, fakeClipPlayer.playCalls)
+            assertEquals(2, fakeTts.spokenItems.size)
+            fakeTts.listener!!.onDone(fakeTts.spokenItems.last().first)
+
+            // 6. Missing pack -> seamless TTS fallback
+            fakeClipPlayer.shouldFail = false
+            lookup.activePack = null
+            speaker.speakAnnouncement(announcement, packSettings)
+            assertEquals(3, fakeTts.spokenItems.size)
+
+            // 7. Shutdown shuts down both clip player and TTS
+            speaker.shutdown()
+            assertEquals(1, fakeClipPlayer.shutdownCalls)
+            assertEquals(1, fakeTts.shutdownCalls)
+            assertFalse(focus.active)
+        } finally {
+            packDir.deleteRecursively()
+        }
     }
 }

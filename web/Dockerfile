@@ -11,7 +11,8 @@ USER node
 ENV PORT=4475 \
     HOST=0.0.0.0 \
     BASE_PATH=/runtracker \
-    APK_DIR=/apks
+    APK_DIR=/apks \
+    VOICE_PACKS_DIR=/voice_packs
 
 EXPOSE 4475
 

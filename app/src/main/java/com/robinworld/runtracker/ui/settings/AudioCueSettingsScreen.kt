@@ -1,5 +1,7 @@
 package com.robinworld.runtracker.ui.settings
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,6 +20,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -29,21 +34,31 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.robinworld.runtracker.data.audio.InstalledVoicePack
 import com.robinworld.runtracker.data.prefs.CueTriggerMode
 import com.robinworld.runtracker.data.prefs.UserSettings
 import com.robinworld.runtracker.data.prefs.UserSettingsLoadState
@@ -72,6 +87,10 @@ data class AudioCueSettingsCallbacks(
     val onVoiceGenderSelected: (VoiceGender) -> Unit = {},
     val onVoiceToneSelected: (VoiceTone) -> Unit = {},
     val onWarmupRampEnabledChanged: (Boolean) -> Unit = {},
+    val onImportVoicePackClick: () -> Unit = {},
+    val onSelectVoicePack: (String?) -> Unit = {},
+    val onDeleteVoicePack: (String) -> Unit = {},
+    val onDismissVoicePackFeedback: () -> Unit = {},
     val onTestCueClicked: () -> Unit = {},
 )
 
@@ -82,6 +101,15 @@ fun AudioCueSettingsRoute(
     viewModel: AudioCueSettingsViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val importVoicePackLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importVoicePack { context.contentResolver.openInputStream(uri) }
+        }
+    }
+
     AudioCueSettingsScreen(
         uiState = uiState,
         callbacks = AudioCueSettingsCallbacks(
@@ -102,6 +130,12 @@ fun AudioCueSettingsRoute(
             onVoiceGenderSelected = viewModel::setCueVoiceGender,
             onVoiceToneSelected = viewModel::setCueVoiceTone,
             onWarmupRampEnabledChanged = viewModel::setCueWarmupRampEnabled,
+            onImportVoicePackClick = {
+                importVoicePackLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
+            },
+            onSelectVoicePack = viewModel::selectVoicePack,
+            onDeleteVoicePack = viewModel::deleteVoicePack,
+            onDismissVoicePackFeedback = viewModel::clearVoicePackFeedback,
             onTestCueClicked = viewModel::testCue,
         ),
         onNavigateBack = onNavigateBack,
@@ -117,10 +151,20 @@ fun AudioCueSettingsScreen(
     onNavigateBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(uiState.voicePackMessage, uiState.voicePackError) {
+        val text = uiState.voicePackError ?: uiState.voicePackMessage
+        if (text != null) {
+            snackbarHostState.showSnackbar(text)
+            callbacks.onDismissVoicePackFeedback()
+        }
+    }
+
     Scaffold(
         modifier = modifier
             .fillMaxSize()
             .testTag("screen_audio_cue_settings"),
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text("Audio Cue Settings") },
@@ -485,6 +529,17 @@ private fun AudioCueSettingsContent(
             }
         }
 
+        // Custom Voice Packs (Offline) card
+        CustomVoicePacksCard(
+            activePackId = settings.cueVoicePackId,
+            installedPacks = uiState.installedVoicePacks,
+            busy = uiState.voicePackBusy,
+            enabled = settings.audioCuesEnabled,
+            onImportClick = callbacks.onImportVoicePackClick,
+            onSelectPack = callbacks.onSelectVoicePack,
+            onDeletePack = callbacks.onDeleteVoicePack,
+        )
+
         // Speech Rate slider
         val rateFormatted = String.format(Locale.ROOT, "%.2fx", settings.cueSpeechRate)
         Row(
@@ -581,6 +636,167 @@ private fun AudioCueSettingsContent(
         }
 
         Spacer(modifier = Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun CustomVoicePacksCard(
+    activePackId: String?,
+    installedPacks: List<InstalledVoicePack>,
+    busy: Boolean,
+    enabled: Boolean,
+    onImportClick: () -> Unit,
+    onSelectPack: (String?) -> Unit,
+    onDeletePack: (String) -> Unit,
+) {
+    var pendingDeletePack by remember { mutableStateOf<InstalledVoicePack?>(null) }
+
+    pendingDeletePack?.let { pack ->
+        AlertDialog(
+            onDismissRequest = { pendingDeletePack = null },
+            title = { Text("Delete voice pack?") },
+            text = {
+                Text(
+                    "Remove \"${pack.manifest.displayName}\" (${pack.manifest.personName}) and wipe all offline clips from this device?",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDeletePack = null
+                        onDeletePack(pack.manifest.packId)
+                    },
+                    modifier = Modifier.testTag("cue_voice_pack_delete_confirm"),
+                ) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeletePack = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("cue_voice_packs_card"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "Custom Voice Packs (Offline)",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                text = "Play pre-synthesized offline clips locally. Falls back to Android TTS when Duration or Elevation Gain cues are enabled or a clip is missing.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            OutlinedButton(
+                onClick = onImportClick,
+                enabled = !busy,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("cue_import_voice_pack_btn"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.FileUpload,
+                    contentDescription = null,
+                    modifier = Modifier.padding(end = 6.dp),
+                )
+                Text("Import Voice Pack (.zip)")
+            }
+
+            if (activePackId != null) {
+                FilterChip(
+                    selected = false,
+                    onClick = { onSelectPack(null) },
+                    enabled = enabled && !busy,
+                    label = { Text("Use Android TTS") },
+                    modifier = Modifier.testTag("cue_use_android_tts_btn"),
+                )
+            }
+
+            if (installedPacks.isEmpty()) {
+                Text(
+                    text = "No custom voice packs imported yet. Generate or download a .zip pack from the Companion Web portal.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("cue_voice_packs_empty"),
+                )
+            } else {
+                installedPacks.forEach { pack ->
+                    val isSelected = activePackId == pack.manifest.packId
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isSelected) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            },
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("cue_voice_pack_row_${pack.manifest.packId}"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = pack.manifest.displayName,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                )
+                                Text(
+                                    text = "${pack.manifest.personName} • ${pack.availableClipKeys.size} clips",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = { onSelectPack(if (isSelected) null else pack.manifest.packId) },
+                                    enabled = enabled && !busy,
+                                    label = { Text(if (isSelected) "Active" else "Use") },
+                                    modifier = Modifier.testTag("cue_voice_pack_select_${pack.manifest.packId}"),
+                                )
+                                IconButton(
+                                    onClick = { pendingDeletePack = pack },
+                                    enabled = !busy,
+                                    modifier = Modifier.testTag("cue_voice_pack_delete_${pack.manifest.packId}"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Delete,
+                                        contentDescription = "Delete ${pack.manifest.displayName}",
+                                        tint = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

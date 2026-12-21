@@ -101,6 +101,7 @@ class UserSettingsRepositoryTest {
                 repo1.setCueVoiceGender(VoiceGender.MALE)
                 repo1.setCueVoiceTone(VoiceTone.ENERGETIC)
                 repo1.setCueWarmupRampEnabled(false)
+                repo1.setCueVoicePackId("alex-coach")
             } finally {
                 job1.cancelAndJoin()
             }
@@ -137,6 +138,9 @@ class UserSettingsRepositoryTest {
                 assertEquals(VoiceGender.MALE, reloaded.cueVoiceGender)
                 assertEquals(VoiceTone.ENERGETIC, reloaded.cueVoiceTone)
                 assertFalse(reloaded.cueWarmupRampEnabled)
+                assertEquals("alex-coach", reloaded.cueVoicePackId)
+                repo2.setCueVoicePackId(null)
+                assertNull(repo2.settings.first().cueVoicePackId)
             } finally {
                 job2.cancelAndJoin()
             }
@@ -226,6 +230,7 @@ class UserSettingsRepositoryTest {
                 prefs[stringPreferencesKey(UserSettingsMapper.KEY_CUE_VOICE_GENDER)] = "ALIEN"
                 prefs[stringPreferencesKey(UserSettingsMapper.KEY_CUE_VOICE_TONE)] = "SCREAMING"
                 prefs[stringPreferencesKey(UserSettingsMapper.KEY_CUE_WARMUP_RAMP_ENABLED)] = "nope"
+                prefs[stringPreferencesKey(UserSettingsMapper.KEY_CUE_VOICE_PACK_ID)] = "../evil"
                 // Write String under a Boolean key to verify immunity to ClassCastException
                 prefs[stringPreferencesKey(UserSettingsMapper.KEY_AUTO_PAUSE_ENABLED)] = "corrupt"
             }
@@ -241,6 +246,7 @@ class UserSettingsRepositoryTest {
             assertEquals(VoiceGender.DEFAULT, loaded.cueVoiceGender)
             assertEquals(VoiceTone.NEUTRAL, loaded.cueVoiceTone)
             assertTrue(loaded.cueWarmupRampEnabled)
+            assertNull(loaded.cueVoicePackId)
             assertTrue(loaded.autoPauseEnabled)
         } finally {
             job.cancelAndJoin()

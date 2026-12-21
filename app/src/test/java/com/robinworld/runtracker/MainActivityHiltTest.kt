@@ -85,11 +85,21 @@ class MainActivityHiltTest {
 
         composeRule.onNodeWithTag(TopLevelDestination.HOME.screenTestTag).assertIsDisplayed()
 
-        // Seed completed run with trackpoints, shoe, and PR at current clock time
+        // Seed completed run with trackpoints, shoe, and PR within the current local day
+        // so running just after Monday 00:00 never drops the run into the previous ISO week.
         val nowMs = clock.nowMs()
+        val zone = java.time.ZoneId.systemDefault()
+        val startOfDayMs = java.time.Instant.ofEpochMilli(nowMs)
+            .atZone(zone)
+            .toLocalDate()
+            .atStartOfDay(zone)
+            .toInstant()
+            .toEpochMilli()
+        val runStartedAtMs = maxOf(startOfDayMs, nowMs - 300_000L)
+        val runEndedAtMs = maxOf(runStartedAtMs + 250_000L, nowMs - 50_000L)
         val seededRunId = runBlocking {
             val shoeId = shoeRepository.insertShoe(
-                ShoeEntity(name = "Pegasus 41", isDefault = true, createdAtMs = nowMs - 10_000L),
+                ShoeEntity(name = "Pegasus 41", isDefault = true, createdAtMs = runStartedAtMs - 10_000L),
             )
             val polyline = PolylineEncoder.encode(
                 listOf(LatLon(37.770, -122.420), LatLon(37.779, -122.420)),
@@ -100,8 +110,8 @@ class MainActivityHiltTest {
                     title = "Park 1K Repeat",
                     notes = "Felt strong",
                     runType = RunType.INTERVALS,
-                    startedAtMs = nowMs - 300_000L,
-                    endedAtMs = nowMs - 50_000L,
+                    startedAtMs = runStartedAtMs,
+                    endedAtMs = runEndedAtMs,
                     elapsedTimeMs = 250_000L,
                     movingTimeMs = 250_000L,
                     distanceMeters = 1_000.0,
@@ -120,7 +130,7 @@ class MainActivityHiltTest {
                         runId = runId,
                         sequenceIndex = 0,
                         segmentIndex = 0,
-                        timestampMs = nowMs - 300_000L,
+                        timestampMs = runStartedAtMs,
                         latitude = 37.770,
                         longitude = -122.420,
                         altitudeMeters = 10.0,
@@ -132,7 +142,7 @@ class MainActivityHiltTest {
                         runId = runId,
                         sequenceIndex = 1,
                         segmentIndex = 0,
-                        timestampMs = nowMs - 50_000L,
+                        timestampMs = runEndedAtMs,
                         latitude = 37.779,
                         longitude = -122.420,
                         altitudeMeters = 22.0,
@@ -148,7 +158,7 @@ class MainActivityHiltTest {
                     targetDistanceMeters = 1_000.0,
                     runId = runId,
                     durationMs = 250_000L,
-                    achievedAtMs = nowMs - 50_000L,
+                    achievedAtMs = runEndedAtMs,
                     startPointIndex = 0,
                     endPointIndex = 1,
                     isCurrentBest = true,

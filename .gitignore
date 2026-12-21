@@ -10,3 +10,7 @@
 .cxx
 *.jks
 *.keystore
+
+__pycache__/
+*.pyc
+voice_packs/
