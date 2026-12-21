@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>RunTracker Voice Admin</title>
+    <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+    <div class="app-shell">
+        <header class="top-bar">
+            <div class="brand">
+                <div class="brand-badge" aria-hidden="true">RT</div>
+                <div>
+                    <h1>Voice &amp; Personnel Admin</h1>
+                    <p class="subtitle">Manage self-hosted custom voice packs and remove people cleanly</p>
+                </div>
+            </div>
+            <div class="header-controls">
+                <a href="./" class="btn-secondary nav-link">&larr; Back to Companion</a>
+            </div>
+        </header>
+
+        <main class="main-grid">
+            <section class="card" aria-labelledby="auth-heading">
+                <div class="section-header">
+                    <div>
+                        <h2 id="auth-heading">Admin Authentication</h2>
+                        <p class="section-note">Token is stored in <code>sessionStorage</code> only for this browser tab. Deletions require <code>RUNTRACKER_ADMIN_TOKEN</code> on the server.</p>
+                    </div>
+                </div>
+
+                <form id="admin-auth-form" class="auth-form">
+                    <input
+                        type="password"
+                        id="admin-token-input"
+                        class="text-input"
+                        placeholder="Enter RUNTRACKER_ADMIN_TOKEN"
+                        autocomplete="off"
+                    />
+                    <button type="submit" id="admin-unlock-btn" class="btn-primary">Unlock</button>
+                    <button type="button" id="admin-lock-btn" class="btn-secondary hidden">Lock &amp; Clear</button>
+                </form>
+
+                <div id="admin-status" class="status-line" aria-live="polite">Locked — enter your admin token to view and manage personnel.</div>
+                <div id="admin-error" class="error-banner hidden" role="alert"></div>
+                <div id="admin-success" class="success-banner hidden" role="status"></div>
+            </section>
+
+            <section id="confirm-card" class="card confirm-card hidden" role="dialog" aria-labelledby="confirm-title">
+                <h2 id="confirm-title">Confirm Permanent Deletion</h2>
+                <p id="confirm-message" class="section-note"></p>
+                <div class="header-actions">
+                    <button type="button" id="confirm-delete-btn" class="btn-danger">Confirm Delete</button>
+                    <button type="button" id="confirm-cancel-btn" class="btn-secondary">Cancel</button>
+                </div>
+            </section>
+
+            <section id="personnel-section" class="card hidden" aria-labelledby="personnel-heading">
+                <div class="section-header">
+                    <div>
+                        <h2 id="personnel-heading">Personnel &amp; Custom Voices</h2>
+                        <p class="section-note">Deleting a voice or removing a person permanently removes the .zip pack, metadata, and any tracked source sample files.</p>
+                    </div>
+                    <button type="button" id="refresh-personnel-btn" class="btn-secondary">Refresh</button>
+                </div>
+
+                <div id="personnel-list" class="personnel-list"></div>
+                <div id="personnel-empty" class="empty-box hidden">
+                    <p class="empty-title">No custom voices stored</p>
+                    <p class="empty-desc">All personnel and voice packs have been cleared from <code>./voice_packs</code>.</p>
+                </div>
+            </section>
+        </main>
+
+        <footer class="footer">
+            <span>RunTracker Self-Hosted Voice Admin</span>
+            <span class="mono-muted">Fail-closed constant-time auth</span>
+        </footer>
+    </div>
+
+    <script type="module" src="./admin.js"></script>
+</body>
+</html>

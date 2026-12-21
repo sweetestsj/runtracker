@@ -979,11 +979,9 @@ class RunTrackingController @Inject constructor(
         for (cue in cues) {
             when (cue) {
                 is SessionCue.Event -> if (cue.spokenText.isNotBlank()) {
-                    voiceCueSpeaker.speak(
-                        text = cue.spokenText,
-                        speechRate = settings.cueSpeechRate,
-                        voiceGender = settings.cueVoiceGender,
-                        voiceTone = settings.cueVoiceTone,
+                    voiceCueSpeaker.speakRunEvent(
+                        event = cue.eventType,
+                        settings = settings,
                     )
                 }
                 is SessionCue.Progress -> voiceCueSpeaker.speakAnnouncement(

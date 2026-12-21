@@ -2,6 +2,9 @@ package com.robinworld.runtracker.ui.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.robinworld.runtracker.data.audio.InstalledVoicePack
+import com.robinworld.runtracker.data.audio.VoicePackImportResult
+import com.robinworld.runtracker.data.audio.VoicePackRepository
 import com.robinworld.runtracker.data.prefs.CueTriggerMode
 import com.robinworld.runtracker.data.prefs.UserSettings
 import com.robinworld.runtracker.data.prefs.UserSettingsLoadState
@@ -11,6 +14,8 @@ import com.robinworld.runtracker.data.prefs.VoiceGender
 import com.robinworld.runtracker.data.prefs.VoiceTone
 import com.robinworld.runtracker.service.VoiceCueSpeaker
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.io.InputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -29,6 +34,10 @@ data class AudioCueSettingsUiState(
     val customTimeInput: String = UserSettings.DEFAULT_CUE_TIME_INTERVAL_SECONDS.toString(),
     val customTimeError: String? = null,
     val lastTestCuePhrase: String? = null,
+    val installedVoicePacks: List<InstalledVoicePack> = emptyList(),
+    val voicePackBusy: Boolean = false,
+    val voicePackMessage: String? = null,
+    val voicePackError: String? = null,
 ) {
     val settingsOrNull: UserSettings?
         get() = (loadState as? UserSettingsLoadState.Ready)?.settings
@@ -46,22 +55,28 @@ private data class DraftValidationState(
     val timeEditGen: Long = 0L,
     val lastSyncedTime: Int? = null,
     val lastTestCuePhrase: String? = null,
+    val voicePackBusy: Boolean = false,
+    val voicePackMessage: String? = null,
+    val voicePackError: String? = null,
 )
 
 @HiltViewModel
 class AudioCueSettingsViewModel @Inject constructor(
     private val userSettingsRepository: UserSettingsRepository,
     private val voiceCueSpeaker: VoiceCueSpeaker,
+    private val voicePackRepository: VoicePackRepository,
 ) : ViewModel() {
 
     private val draftState = MutableStateFlow(DraftValidationState())
     private val distanceWriteMutex = Mutex()
     private val timeWriteMutex = Mutex()
+    private val voicePackOpInFlight = AtomicBoolean(false)
 
     val uiState: StateFlow<AudioCueSettingsUiState> = combine(
         userSettingsRepository.settingsState,
         draftState,
-    ) { loadState, draft ->
+        voicePackRepository.observeInstalledPacks(),
+    ) { loadState, draft, packs ->
         val ready = (loadState as? UserSettingsLoadState.Ready)?.settings
         val distInput = when {
             draft.customDistanceInput != null && (
@@ -90,6 +105,10 @@ class AudioCueSettingsViewModel @Inject constructor(
             customTimeInput = timeInput,
             customTimeError = draft.customTimeError,
             lastTestCuePhrase = draft.lastTestCuePhrase,
+            installedVoicePacks = packs,
+            voicePackBusy = draft.voicePackBusy,
+            voicePackMessage = draft.voicePackMessage,
+            voicePackError = draft.voicePackError,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -250,6 +269,76 @@ class AudioCueSettingsViewModel @Inject constructor(
 
     fun setCueWarmupRampEnabled(enabled: Boolean) {
         viewModelScope.launch { userSettingsRepository.setCueWarmupRampEnabled(enabled) }
+    }
+
+    fun selectVoicePack(packId: String?) {
+        val clean = UserSettingsMapper.sanitizeCueVoicePackId(packId)
+        viewModelScope.launch {
+            userSettingsRepository.setCueVoicePackId(clean)
+            val label = if (clean == null) {
+                "Using Android TTS"
+            } else {
+                voicePackRepository.getPack(clean)?.manifest?.displayName?.let { "Activated voice pack: $it" }
+                    ?: "Voice pack updated"
+            }
+            draftState.update { it.copy(voicePackMessage = label, voicePackError = null) }
+        }
+    }
+
+    fun importVoicePack(openInputStream: () -> InputStream?) {
+        if (!voicePackOpInFlight.compareAndSet(false, true)) return
+        draftState.update { it.copy(voicePackBusy = true, voicePackMessage = null, voicePackError = null) }
+        viewModelScope.launch {
+            try {
+                val stream = runCatching { openInputStream() }.getOrNull()
+                if (stream == null) {
+                    draftState.update { it.copy(voicePackError = "Unable to open selected voice pack file") }
+                    return@launch
+                }
+                val result = stream.use { voicePackRepository.importVoicePackZip(it) }
+                when (result) {
+                    is VoicePackImportResult.Success -> {
+                        userSettingsRepository.setCueVoicePackId(result.pack.manifest.packId)
+                        draftState.update {
+                            it.copy(
+                                voicePackMessage = "Imported \"${result.pack.manifest.displayName}\" (${result.pack.availableClipKeys.size} clips)",
+                                voicePackError = null,
+                            )
+                        }
+                    }
+                    is VoicePackImportResult.Error -> {
+                        draftState.update { it.copy(voicePackError = result.reason, voicePackMessage = null) }
+                    }
+                }
+            } finally {
+                voicePackOpInFlight.set(false)
+                draftState.update { it.copy(voicePackBusy = false) }
+            }
+        }
+    }
+
+    fun deleteVoicePack(packId: String) {
+        if (!voicePackOpInFlight.compareAndSet(false, true)) return
+        draftState.update { it.copy(voicePackBusy = true, voicePackMessage = null, voicePackError = null) }
+        viewModelScope.launch {
+            try {
+                val deleted = voicePackRepository.deleteVoicePack(packId)
+                draftState.update {
+                    if (deleted) {
+                        it.copy(voicePackMessage = "Voice pack deleted", voicePackError = null)
+                    } else {
+                        it.copy(voicePackError = "Voice pack could not be deleted", voicePackMessage = null)
+                    }
+                }
+            } finally {
+                voicePackOpInFlight.set(false)
+                draftState.update { it.copy(voicePackBusy = false) }
+            }
+        }
+    }
+
+    fun clearVoicePackFeedback() {
+        draftState.update { it.copy(voicePackMessage = null, voicePackError = null) }
     }
 
     fun testCue() {

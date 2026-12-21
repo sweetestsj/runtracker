@@ -7,6 +7,8 @@ import android.media.AudioManager
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import com.robinworld.runtracker.data.audio.NoOpVoicePackLookup
+import com.robinworld.runtracker.data.audio.VoicePackLookup
 import com.robinworld.runtracker.data.prefs.UserSettings
 import com.robinworld.runtracker.data.prefs.UserSettingsMapper
 import com.robinworld.runtracker.data.prefs.VoiceGender
@@ -16,6 +18,8 @@ import com.robinworld.runtracker.domain.audio.CuePhraseFormatter
 import com.robinworld.runtracker.domain.audio.CueSpeechSegment
 import com.robinworld.runtracker.domain.audio.RunEventType
 import com.robinworld.runtracker.domain.audio.TtsVoiceDescriptor
+import com.robinworld.runtracker.domain.audio.VoiceClipSequencePlanner
+import com.robinworld.runtracker.domain.audio.VoicePlaybackStep
 import com.robinworld.runtracker.domain.audio.VoiceProfileSelector
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.Locale
@@ -507,7 +511,19 @@ class AndroidAudioFocusController @Inject constructor(
 class VoiceCueSpeaker @Inject constructor(
     private val ttsEngine: TtsEngine,
     private val audioFocusController: AudioFocusController,
+    private val voicePackLookup: VoicePackLookup,
+    private val voiceClipPlayer: VoiceClipPlayer,
 ) {
+    constructor(
+        ttsEngine: TtsEngine,
+        audioFocusController: AudioFocusController,
+    ) : this(
+        ttsEngine = ttsEngine,
+        audioFocusController = audioFocusController,
+        voicePackLookup = NoOpVoicePackLookup,
+        voiceClipPlayer = NoOpVoiceClipPlayer,
+    )
+
     private val lock = Any()
     private var utteranceGen: Long = 0L
     private var activeUtteranceId: String? = null
@@ -517,20 +533,20 @@ class VoiceCueSpeaker @Inject constructor(
     private val _isMuted = MutableStateFlow(false)
     val isMuted: StateFlow<Boolean> = _isMuted.asStateFlow()
 
+    private val utteranceListener = object : UtteranceListener {
+        override fun onStart(utteranceId: String) = Unit
+
+        override fun onDone(utteranceId: String) {
+            handleUtteranceDone(utteranceId)
+        }
+
+        override fun onError(utteranceId: String) {
+            handleUtteranceError(utteranceId)
+        }
+    }
+
     init {
-        ttsEngine.setOnUtteranceCompletedListener(
-            object : UtteranceListener {
-                override fun onStart(utteranceId: String) = Unit
-
-                override fun onDone(utteranceId: String) {
-                    handleUtteranceDone(utteranceId)
-                }
-
-                override fun onError(utteranceId: String) {
-                    handleUtteranceError(utteranceId)
-                }
-            },
-        )
+        ttsEngine.setOnUtteranceCompletedListener(utteranceListener)
     }
 
     fun setMuted(muted: Boolean) {
@@ -539,7 +555,8 @@ class VoiceCueSpeaker @Inject constructor(
             if (muted) {
                 utteranceGen += 1L
                 activeUtteranceId = null
-                ttsEngine.stop()
+                runCatching { voiceClipPlayer.stop() }
+                runCatching { ttsEngine.stop() }
                 if (hasAudioFocus) {
                     hasAudioFocus = false
                     audioFocusController.abandonFocus()
@@ -585,6 +602,7 @@ class VoiceCueSpeaker @Inject constructor(
             val gen = utteranceGen
             val utteranceId = "$UTTERANCE_PREFIX$gen"
             activeUtteranceId = utteranceId
+            runCatching { voiceClipPlayer.stop() }
             if (!hasAudioFocus) {
                 hasAudioFocus = audioFocusController.requestTransientDuckFocus()
             }
@@ -613,33 +631,133 @@ class VoiceCueSpeaker @Inject constructor(
         }
     }
 
+    private fun tryPlayVoicePackSteps(
+        steps: List<VoicePlaybackStep>,
+        packId: String,
+    ): Boolean {
+        val pack = voicePackLookup.getPack(packId) ?: return false
+        val fileSteps = ArrayList<ClipPlaybackFileStep>(steps.size)
+        for (step in steps) {
+            when (step) {
+                is VoicePlaybackStep.PlayClip -> {
+                    val file = pack.clipFile(step.clipKey) ?: return false
+                    fileSteps.add(ClipPlaybackFileStep(file = file))
+                }
+                is VoicePlaybackStep.Pause -> {
+                    if (step.durationMs > 0L) {
+                        fileSteps.add(ClipPlaybackFileStep(pauseMs = step.durationMs))
+                    }
+                }
+            }
+        }
+        if (fileSteps.none { it.file != null }) return false
+
+        synchronized(lock) {
+            if (isShutdown || _isMuted.value) return true // muted/shutdown suppresses fallback too
+            utteranceGen += 1L
+            val gen = utteranceGen
+            val utteranceId = "$UTTERANCE_PREFIX$gen"
+            activeUtteranceId = utteranceId
+            runCatching { ttsEngine.stop() }
+            if (!hasAudioFocus) {
+                hasAudioFocus = audioFocusController.requestTransientDuckFocus()
+            }
+
+            val started = try {
+                voiceClipPlayer.playSteps(fileSteps, utteranceId, utteranceListener)
+            } catch (_: Exception) {
+                if (utteranceGen == gen && activeUtteranceId == utteranceId) {
+                    runCatching { voiceClipPlayer.stop() }
+                }
+                false
+            }
+            if (!started && utteranceGen == gen && activeUtteranceId == utteranceId) {
+                activeUtteranceId = null
+                if (hasAudioFocus) {
+                    hasAudioFocus = false
+                    audioFocusController.abandonFocus()
+                }
+            }
+            return started
+        }
+    }
+
     fun speakAnnouncement(
         announcement: CueAnnouncement,
         settings: UserSettings,
     ): List<CueSpeechSegment> {
         val clean = UserSettingsMapper.sanitize(settings)
         val segments = CuePhraseFormatter.formatSegments(announcement, clean)
-        if (segments.isNotEmpty()) {
-            speakSegments(
-                segments = segments,
-                speechRate = clean.cueSpeechRate,
-                voiceGender = clean.cueVoiceGender,
-                voiceTone = clean.cueVoiceTone,
-            )
-        }
-        return segments
-    }
+        if (segments.isEmpty()) return segments
 
-    fun speakTestCue(settings: UserSettings): String {
-        val clean = UserSettingsMapper.sanitize(settings)
-        val segments = formatTestCueSegments(clean)
+        val packId = clean.cueVoicePackId
+        if (packId != null) {
+            val pack = voicePackLookup.getPack(packId)
+            val planned = pack?.let {
+                VoiceClipSequencePlanner.planAnnouncement(announcement, clean, it.availableClipKeys)
+            }
+            if (planned != null && tryPlayVoicePackSteps(planned, packId)) {
+                return segments
+            }
+        }
+
         speakSegments(
             segments = segments,
             speechRate = clean.cueSpeechRate,
             voiceGender = clean.cueVoiceGender,
             voiceTone = clean.cueVoiceTone,
         )
-        return segments.joinToString(" ") { it.text }
+        return segments
+    }
+
+    fun speakRunEvent(
+        event: RunEventType,
+        settings: UserSettings,
+    ): String {
+        val clean = UserSettingsMapper.sanitize(settings)
+        val phrase = CuePhraseFormatter.formatRunEvent(event, clean)
+        if (phrase.isBlank()) return ""
+
+        val packId = clean.cueVoicePackId
+        if (packId != null) {
+            val pack = voicePackLookup.getPack(packId)
+            val planned = pack?.let {
+                VoiceClipSequencePlanner.planRunEvent(event, clean, it.availableClipKeys)
+            }
+            if (planned != null && tryPlayVoicePackSteps(planned, packId)) {
+                return phrase
+            }
+        }
+
+        speak(
+            text = phrase,
+            speechRate = clean.cueSpeechRate,
+            voiceGender = clean.cueVoiceGender,
+            voiceTone = clean.cueVoiceTone,
+        )
+        return phrase
+    }
+
+    fun speakTestCue(settings: UserSettings): String {
+        val clean = UserSettingsMapper.sanitize(settings)
+        val sampleAnnouncement = sampleCueAnnouncement(clean)
+        val segments = CuePhraseFormatter.formatSegments(sampleAnnouncement, clean)
+        if (segments.isNotEmpty()) {
+            speakAnnouncement(sampleAnnouncement, clean)
+            return segments.joinToString(" ") { it.text }
+        }
+        if (clean.cueSpeakRunEvents) {
+            val spoken = speakRunEvent(RunEventType.START, clean.copy(audioCuesEnabled = true))
+            if (spoken.isNotBlank()) return spoken
+        }
+        val fallback = "Audio cue preview."
+        speak(
+            text = fallback,
+            speechRate = clean.cueSpeechRate,
+            voiceGender = clean.cueVoiceGender,
+            voiceTone = clean.cueVoiceTone,
+        )
+        return fallback
     }
 
     fun formatTestCuePhrase(settings: UserSettings): String {
@@ -667,8 +785,10 @@ class VoiceCueSpeaker @Inject constructor(
             isShutdown = true
             utteranceGen += 1L
             activeUtteranceId = null
-            ttsEngine.stop()
-            ttsEngine.shutdown()
+            runCatching { voiceClipPlayer.stop() }
+            runCatching { voiceClipPlayer.shutdown() }
+            runCatching { ttsEngine.stop() }
+            runCatching { ttsEngine.shutdown() }
             if (hasAudioFocus) {
                 hasAudioFocus = false
                 audioFocusController.abandonFocus()
@@ -702,6 +822,7 @@ class VoiceCueSpeaker @Inject constructor(
             }
             utteranceGen += 1L
             activeUtteranceId = null
+            runCatching { voiceClipPlayer.stop() }
             runCatching { ttsEngine.stop() }
             if (hasAudioFocus) {
                 hasAudioFocus = false

@@ -85,9 +85,16 @@ const STATIC_ASSETS = new Map([
     ['/', { file: 'index.html', contentType: 'text/html; charset=utf-8' }],
     ['/index.html', { file: 'index.html', contentType: 'text/html; charset=utf-8' }],
     ['/app.js', { file: 'app.js', contentType: 'application/javascript; charset=utf-8' }],
+    ['/admin', { file: 'admin.html', contentType: 'text/html; charset=utf-8' }],
+    ['/admin/', { file: 'admin.html', contentType: 'text/html; charset=utf-8' }],
+    ['/admin.html', { file: 'admin.html', contentType: 'text/html; charset=utf-8' }],
+    ['/admin.js', { file: 'admin.js', contentType: 'application/javascript; charset=utf-8' }],
     ['/styles.css', { file: 'styles.css', contentType: 'text/css; charset=utf-8' }],
     ['/lib/gpxSummary.mjs', { file: 'lib/gpxSummary.mjs', contentType: 'application/javascript; charset=utf-8' }],
 ]);
+
+const SAFE_VOICE_PACK_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const SAFE_VOICE_PACK_FILENAME_RE = /^[a-zA-Z0-9._-]+\.zip$/;
 
 function hasUnsafePathChars(raw) {
     if (raw.includes('\0') || raw.includes('\\') || raw.includes('..')) {
@@ -105,6 +112,18 @@ export function isSafeApkId(id) {
     if (id === 'debug' || id === 'release') return true;
     if (id.startsWith('.')) return false;
     return SAFE_APK_FILENAME_RE.test(id);
+}
+
+export function isSafeVoicePackSlug(id) {
+    return typeof id === 'string' && SAFE_VOICE_PACK_SLUG_RE.test(id);
+}
+
+export function isSafeVoicePackFilename(name) {
+    if (typeof name !== 'string' || name.length < 5 || name.length > 128) return false;
+    if (name.startsWith('.') || name.includes('..') || name.includes('/') || name.includes('\\') || name.includes('\0')) {
+        return false;
+    }
+    return SAFE_VOICE_PACK_FILENAME_RE.test(name);
 }
 
 export function resolveRoute(rawUrl, basePath = '/runtracker') {
@@ -159,6 +178,38 @@ export function resolveRoute(rawUrl, basePath = '/runtracker') {
 
     if (subPath === '/api/apks') {
         return { kind: 'api_apks' };
+    }
+
+    if (subPath === '/api/voice-packs') {
+        return { kind: 'api_voice_packs' };
+    }
+
+    if (subPath.startsWith('/voice-packs/')) {
+        const filename = subPath.slice('/voice-packs/'.length);
+        if (!isSafeVoicePackFilename(filename)) {
+            return { kind: 'not_found' };
+        }
+        return { kind: 'voice_pack', filename };
+    }
+
+    if (subPath === '/api/admin/personnel') {
+        return { kind: 'api_admin_personnel' };
+    }
+
+    if (subPath.startsWith('/api/admin/voice-packs/')) {
+        const packId = subPath.slice('/api/admin/voice-packs/'.length);
+        if (!isSafeVoicePackSlug(packId)) {
+            return { kind: 'not_found' };
+        }
+        return { kind: 'api_admin_voice_pack', packId };
+    }
+
+    if (subPath.startsWith('/api/admin/personnel/')) {
+        const personId = subPath.slice('/api/admin/personnel/'.length);
+        if (!isSafeVoicePackSlug(personId)) {
+            return { kind: 'not_found' };
+        }
+        return { kind: 'api_admin_person', personId };
     }
 
     if (subPath.startsWith('/apk/')) {

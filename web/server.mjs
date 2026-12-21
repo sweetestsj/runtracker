@@ -3,7 +3,15 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { verifyAdminToken } from './lib/adminAuth.mjs';
 import { injectBaseHref, isSafeApkId, normalizeBasePath, resolveRoute } from './lib/router.mjs';
+import {
+    deletePersonnelById,
+    deleteVoicePackById,
+    groupPersonnel,
+    scanVoicePacks,
+    toPublicVoicePack,
+} from './lib/voicePacks.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -117,6 +125,8 @@ function sanitizeBuildSha(value) {
 
 export function createServer({
     apkDir = process.env.APK_DIR || '/apks',
+    voicePacksDir = process.env.VOICE_PACKS_DIR || '/voice_packs',
+    adminToken = process.env.RUNTRACKER_ADMIN_TOKEN || '',
     publicDir = path.join(__dirname, 'public'),
     libDir = __dirname,
     basePath = process.env.BASE_PATH || '/runtracker',
@@ -127,7 +137,21 @@ export function createServer({
 
     return http.createServer(async (req, res) => {
         const method = (req.method || 'GET').toUpperCase();
-        if (method !== 'GET' && method !== 'HEAD') {
+        const route = resolveRoute(req.url || '/', normalizedBase);
+
+        const isDeleteRoute = route.kind === 'api_admin_voice_pack' || route.kind === 'api_admin_person';
+        if (isDeleteRoute) {
+            if (method !== 'DELETE') {
+                applySecurityHeaders(res);
+                res.writeHead(405, {
+                    Allow: 'DELETE',
+                    'Content-Type': 'application/json; charset=utf-8',
+                    'Cache-Control': 'no-store',
+                });
+                res.end(JSON.stringify({ error: 'Method not allowed' }));
+                return;
+            }
+        } else if (method !== 'GET' && method !== 'HEAD') {
             applySecurityHeaders(res);
             res.writeHead(405, {
                 Allow: 'GET, HEAD',
@@ -137,8 +161,6 @@ export function createServer({
             res.end(JSON.stringify({ error: 'Method not allowed' }));
             return;
         }
-
-        const route = resolveRoute(req.url || '/', normalizedBase);
 
         if (route.kind === 'redirect') {
             applySecurityHeaders(res);
@@ -210,6 +232,110 @@ export function createServer({
             return;
         }
 
+        if (route.kind === 'api_voice_packs') {
+            const packs = await scanVoicePacks(voicePacksDir);
+            sendJson(
+                res,
+                200,
+                {
+                    basePath: normalizedBase || '/',
+                    voicePacks: packs.map(toPublicVoicePack),
+                },
+                method,
+            );
+            return;
+        }
+
+        if (route.kind === 'voice_pack') {
+            const packs = await scanVoicePacks(voicePacksDir);
+            const match = packs.find((p) => p.filename === route.filename) || null;
+            if (!match) {
+                sendJson(res, 404, { error: 'Voice pack not found' }, method);
+                return;
+            }
+            const safeFilename = match.filename.replace(/["\\\r\n]/g, '_');
+            applySecurityHeaders(res);
+            res.writeHead(200, {
+                'Content-Type': 'application/zip',
+                'Content-Disposition': `attachment; filename="${safeFilename}"`,
+                'Content-Length': String(match.sizeBytes),
+                'Cache-Control': 'no-store',
+            });
+            if (method === 'HEAD') {
+                res.end();
+                return;
+            }
+            const stream = fs.createReadStream(match.filePath);
+            stream.on('error', () => {
+                if (!res.headersSent) {
+                    sendJson(res, 500, { error: 'Failed to read voice pack' }, method);
+                } else {
+                    res.destroy();
+                }
+            });
+            stream.pipe(res);
+            return;
+        }
+
+        if (route.kind === 'api_admin_personnel') {
+            const auth = verifyAdminToken(req.headers, adminToken);
+            if (!auth.ok) {
+                sendJson(res, auth.status, { error: auth.error }, method);
+                return;
+            }
+            const packs = await scanVoicePacks(voicePacksDir);
+            sendJson(
+                res,
+                200,
+                {
+                    basePath: normalizedBase || '/',
+                    personnel: groupPersonnel(packs),
+                },
+                method,
+            );
+            return;
+        }
+
+        if (route.kind === 'api_admin_voice_pack') {
+            const auth = verifyAdminToken(req.headers, adminToken);
+            if (!auth.ok) {
+                sendJson(res, auth.status, { error: auth.error }, method);
+                return;
+            }
+            const result = await deleteVoicePackById(voicePacksDir, route.packId);
+            if (!result.deleted) {
+                sendJson(res, 404, { error: 'Voice pack not found' }, method);
+                return;
+            }
+            sendJson(res, 200, { ok: true, packId: route.packId, removedFiles: result.removedFiles }, method);
+            return;
+        }
+
+        if (route.kind === 'api_admin_person') {
+            const auth = verifyAdminToken(req.headers, adminToken);
+            if (!auth.ok) {
+                sendJson(res, auth.status, { error: auth.error }, method);
+                return;
+            }
+            const result = await deletePersonnelById(voicePacksDir, route.personId);
+            if (!result.deleted) {
+                sendJson(res, 404, { error: 'Person not found' }, method);
+                return;
+            }
+            sendJson(
+                res,
+                200,
+                {
+                    ok: true,
+                    personId: route.personId,
+                    removedPackIds: result.removedPackIds,
+                    removedFiles: result.removedFiles,
+                },
+                method,
+            );
+            return;
+        }
+
         if (route.kind === 'asset') {
             const isLib = route.file.startsWith('lib/');
             const base = isLib ? path.join(libDir, 'lib') : publicDir;
@@ -219,7 +345,7 @@ export function createServer({
                 sendJson(res, 404, { error: 'Asset not found' }, method);
                 return;
             }
-            if (route.file === 'index.html') {
+            if (route.file === 'index.html' || route.file === 'admin.html') {
                 let rawHtml;
                 try {
                     rawHtml = await fsp.readFile(resolved.filePath, 'utf8');

@@ -1,8 +1,11 @@
 package com.robinworld.runtracker.di
 
+import com.robinworld.runtracker.data.audio.VoicePackLookup
+import com.robinworld.runtracker.data.audio.VoicePackRepository
 import com.robinworld.runtracker.service.AndroidAudioFocusController
 import com.robinworld.runtracker.service.AndroidRunServiceBridge
 import com.robinworld.runtracker.service.AndroidTtsEngine
+import com.robinworld.runtracker.service.AndroidVoiceClipPlayer
 import com.robinworld.runtracker.service.AudioFocusController
 import com.robinworld.runtracker.service.Clock
 import com.robinworld.runtracker.service.FusedLocationClientImpl
@@ -12,6 +15,7 @@ import com.robinworld.runtracker.service.SystemClock
 import com.robinworld.runtracker.data.weather.OpenMeteoWeatherClient
 import com.robinworld.runtracker.data.weather.WeatherClient
 import com.robinworld.runtracker.service.TtsEngine
+import com.robinworld.runtracker.service.VoiceClipPlayer
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -54,6 +58,14 @@ abstract class TrackingModule {
     @Binds
     @Singleton
     abstract fun bindWeatherClient(impl: OpenMeteoWeatherClient): WeatherClient
+
+    @Binds
+    @Singleton
+    abstract fun bindVoicePackLookup(impl: VoicePackRepository): VoicePackLookup
+
+    @Binds
+    @Singleton
+    abstract fun bindVoiceClipPlayer(impl: AndroidVoiceClipPlayer): VoiceClipPlayer
 
     companion object {
         @Provides

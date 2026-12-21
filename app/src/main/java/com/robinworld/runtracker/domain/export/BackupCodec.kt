@@ -369,6 +369,7 @@ object BackupCodec {
             UserSettingsMapper.KEY_CUE_VOICE_GENDER to JsonValue.Str(settings.cueVoiceGender.name),
             UserSettingsMapper.KEY_CUE_VOICE_TONE to JsonValue.Str(settings.cueVoiceTone.name),
             UserSettingsMapper.KEY_CUE_WARMUP_RAMP_ENABLED to JsonValue.Bool(settings.cueWarmupRampEnabled),
+            UserSettingsMapper.KEY_CUE_VOICE_PACK_ID to PureJson.strOrNull(settings.cueVoicePackId),
         ),
     )
 
@@ -662,6 +663,12 @@ object BackupCodec {
                 UserSettingsMapper.KEY_CUE_VOICE_TONE -> {
                     val str = value.asOptionalStringOrNull() ?: if (value != JsonValue.Null) return null else null
                     rawMap[key] = VoiceTone.fromStorage(str).name
+                }
+                UserSettingsMapper.KEY_CUE_VOICE_PACK_ID -> {
+                    if (value != JsonValue.Null) {
+                        val str = value.asStringOrNull() ?: return null
+                        rawMap[key] = UserSettingsMapper.sanitizeCueVoicePackId(str)
+                    }
                 }
                 UserSettingsMapper.KEY_THRESHOLD_PACE_SEC_PER_KM,
                 UserSettingsMapper.KEY_WEEKLY_DISTANCE_GOAL_METERS,

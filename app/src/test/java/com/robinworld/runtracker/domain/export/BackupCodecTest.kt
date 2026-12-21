@@ -139,6 +139,7 @@ class BackupCodecTest {
             cueVoiceGender = VoiceGender.FEMALE,
             cueVoiceTone = VoiceTone.CRISP,
             cueWarmupRampEnabled = false,
+            cueVoicePackId = "alex-coach",
         ),
     )
 
@@ -562,18 +563,21 @@ class BackupCodecTest {
         assertEquals(0.0, oorRun.weatherWindDirectionDeg!!, 0.0)
         assertEquals(null, oorRun.weatherCode)
 
-        // Legacy v1 userSettings without voice gender/tone or warmup ramp keys decode cleanly to defaults
+        // Legacy v1 userSettings without voice gender/tone, warmup ramp, or voice pack keys decode cleanly to defaults
         val legacySettings = (legacyDecoded as BackupParseResult.Success).payload.userSettings
         assertEquals(VoiceGender.DEFAULT, legacySettings.cueVoiceGender)
         assertEquals(VoiceTone.NEUTRAL, legacySettings.cueVoiceTone)
         assertTrue(legacySettings.cueWarmupRampEnabled)
+        assertEquals(null, legacySettings.cueVoicePackId)
 
-        // Wrong type on cue_voice_gender / cue_voice_tone / cue_warmup_ramp_enabled fails closed
+        // Wrong type on cue_voice_gender / cue_voice_tone / cue_warmup_ramp_enabled / cue_voice_pack_id fails closed
         val badGenderType = legacyJson.replace(""""userSettings": {}""", """"userSettings": {"cue_voice_gender": 123}""")
         assertTrue(BackupCodec.decode(badGenderType) is BackupParseResult.Error)
         val badToneType = legacyJson.replace(""""userSettings": {}""", """"userSettings": {"cue_voice_tone": true}""")
         assertTrue(BackupCodec.decode(badToneType) is BackupParseResult.Error)
         val badRampType = legacyJson.replace(""""userSettings": {}""", """"userSettings": {"cue_warmup_ramp_enabled": "yes"}""")
         assertTrue(BackupCodec.decode(badRampType) is BackupParseResult.Error)
+        val badPackType = legacyJson.replace(""""userSettings": {}""", """"userSettings": {"cue_voice_pack_id": 42}""")
+        assertTrue(BackupCodec.decode(badPackType) is BackupParseResult.Error)
     }
 }

@@ -9,9 +9,12 @@ services:
       BASE_PATH: /runtracker
       PORT: 4475
       APK_DIR: /apks
+      VOICE_PACKS_DIR: /voice_packs
+      RUNTRACKER_ADMIN_TOKEN: ${RUNTRACKER_ADMIN_TOKEN:-}
       BUILD_SHA: ${BUILD_SHA:-dev}
     volumes:
       - ./app/build/outputs/apk:/apks:ro
+      - ./voice_packs:/voice_packs:rw
     restart: unless-stopped
 
   test:

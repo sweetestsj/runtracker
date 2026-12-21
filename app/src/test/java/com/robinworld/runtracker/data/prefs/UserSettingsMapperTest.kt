@@ -32,6 +32,7 @@ class UserSettingsMapperTest {
         assertEquals(VoiceGender.DEFAULT, settings.cueVoiceGender)
         assertEquals(VoiceTone.NEUTRAL, settings.cueVoiceTone)
         assertTrue(settings.cueWarmupRampEnabled)
+        assertEquals(null, settings.cueVoicePackId)
     }
 
     @Test
@@ -63,6 +64,7 @@ class UserSettingsMapperTest {
             UserSettingsMapper.KEY_CUE_VOICE_GENDER to "FEMALE",
             UserSettingsMapper.KEY_CUE_VOICE_TONE to "DEEP_COACH",
             UserSettingsMapper.KEY_CUE_WARMUP_RAMP_ENABLED to false,
+            UserSettingsMapper.KEY_CUE_VOICE_PACK_ID to "alex-coach",
         )
 
         val mapped = UserSettingsMapper.fromMap(raw)
@@ -88,6 +90,7 @@ class UserSettingsMapperTest {
         assertEquals(VoiceGender.FEMALE, mapped.cueVoiceGender)
         assertEquals(VoiceTone.DEEP_COACH, mapped.cueVoiceTone)
         assertFalse(mapped.cueWarmupRampEnabled)
+        assertEquals("alex-coach", mapped.cueVoicePackId)
     }
 
     @Test
@@ -175,6 +178,7 @@ class UserSettingsMapperTest {
             UserSettingsMapper.KEY_CUE_VOICE_GENDER to 42,
             UserSettingsMapper.KEY_CUE_VOICE_TONE to false,
             UserSettingsMapper.KEY_CUE_WARMUP_RAMP_ENABLED to "yes",
+            UserSettingsMapper.KEY_CUE_VOICE_PACK_ID to "../escape",
         )
 
         val result = UserSettingsMapper.fromMap(corruptedTypes)

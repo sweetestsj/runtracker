@@ -1,5 +1,7 @@
 package com.robinworld.runtracker.data.prefs
 
+import com.robinworld.runtracker.domain.audio.VoicePackManifest
+
 /**
  * Pure, side-effect-free mapper and validator for [UserSettings].
  * Never throws on missing, wrong-type, non-finite, or out-of-range values.
@@ -26,6 +28,7 @@ object UserSettingsMapper {
     const val KEY_CUE_VOICE_GENDER = "cue_voice_gender"
     const val KEY_CUE_VOICE_TONE = "cue_voice_tone"
     const val KEY_CUE_WARMUP_RAMP_ENABLED = "cue_warmup_ramp_enabled"
+    const val KEY_CUE_VOICE_PACK_ID = "cue_voice_pack_id"
 
     const val MIN_CUE_DISTANCE_INTERVAL_METERS = 1
     const val MIN_CUE_TIME_INTERVAL_SECONDS = 1
@@ -87,6 +90,7 @@ object UserSettingsMapper {
             cueVoiceTone = VoiceTone.fromStorage(raw[KEY_CUE_VOICE_TONE] as? String),
             cueWarmupRampEnabled = raw[KEY_CUE_WARMUP_RAMP_ENABLED] as? Boolean
                 ?: defaults.cueWarmupRampEnabled,
+            cueVoicePackId = sanitizeCueVoicePackId(raw[KEY_CUE_VOICE_PACK_ID] as? String),
         )
     }
 
@@ -103,6 +107,7 @@ object UserSettingsMapper {
         ),
         cueTimeIntervalSeconds = sanitizeCueTimeIntervalSeconds(settings.cueTimeIntervalSeconds),
         cueSpeechRate = sanitizeCueSpeechRate(settings.cueSpeechRate),
+        cueVoicePackId = sanitizeCueVoicePackId(settings.cueVoicePackId),
     )
 
     fun sanitizeThresholdPaceSecPerKm(value: Double): Double {
@@ -139,5 +144,9 @@ object UserSettingsMapper {
             return UserSettings.DEFAULT_CUE_SPEECH_RATE
         }
         return value.coerceIn(MIN_CUE_SPEECH_RATE, MAX_CUE_SPEECH_RATE)
+    }
+
+    fun sanitizeCueVoicePackId(raw: String?): String? {
+        return VoicePackManifest.sanitizePackId(raw)
     }
 }

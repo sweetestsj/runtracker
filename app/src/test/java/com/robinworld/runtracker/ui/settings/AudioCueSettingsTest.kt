@@ -17,6 +17,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.robinworld.runtracker.data.audio.VoicePackRepository
 import com.robinworld.runtracker.data.prefs.CueTriggerMode
 import com.robinworld.runtracker.data.prefs.DistanceUnit
 import com.robinworld.runtracker.data.prefs.UserSettingsRepository
@@ -28,8 +29,12 @@ import com.robinworld.runtracker.service.TtsEngine
 import com.robinworld.runtracker.service.UtteranceListener
 import com.robinworld.runtracker.service.VoiceCueSpeaker
 import com.robinworld.runtracker.ui.theme.RunTrackerTheme
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -112,6 +117,8 @@ class AudioCueSettingsTest {
     private lateinit var viewModelStore: ViewModelStore
     private lateinit var viewModel: AudioCueSettingsViewModel
 
+    private lateinit var voicePackRepo: VoicePackRepository
+
     @Before
     fun setUp() {
         val file = File(tempFolder.newFolder(), "audio_settings.preferences_pb")
@@ -122,13 +129,14 @@ class AudioCueSettingsTest {
             produceFile = { file },
         )
         repo = UserSettingsRepository(dataStore)
+        voicePackRepo = VoicePackRepository(tempFolder.newFolder("voice_packs"), repo)
         fakeTts = FakeTtsEngine()
         speaker = VoiceCueSpeaker(fakeTts, NoopFocusController())
         viewModelStore = ViewModelStore()
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return AudioCueSettingsViewModel(repo, speaker) as T
+                return AudioCueSettingsViewModel(repo, speaker, voicePackRepo) as T
             }
         }
         viewModel = ViewModelProvider(viewModelStore, factory)[AudioCueSettingsViewModel::class.java]
@@ -165,6 +173,9 @@ class AudioCueSettingsTest {
                         onVoiceGenderSelected = viewModel::setCueVoiceGender,
                         onVoiceToneSelected = viewModel::setCueVoiceTone,
                         onWarmupRampEnabledChanged = viewModel::setCueWarmupRampEnabled,
+                        onSelectVoicePack = viewModel::selectVoicePack,
+                        onDeleteVoicePack = viewModel::deleteVoicePack,
+                        onDismissVoicePackFeedback = viewModel::clearVoicePackFeedback,
                         onTestCueClicked = viewModel::testCue,
                     ),
                 )
@@ -311,6 +322,9 @@ class AudioCueSettingsTest {
                         onVoiceGenderSelected = viewModel::setCueVoiceGender,
                         onVoiceToneSelected = viewModel::setCueVoiceTone,
                         onWarmupRampEnabledChanged = viewModel::setCueWarmupRampEnabled,
+                        onSelectVoicePack = viewModel::selectVoicePack,
+                        onDeleteVoicePack = viewModel::deleteVoicePack,
+                        onDismissVoicePackFeedback = viewModel::clearVoicePackFeedback,
                         onTestCueClicked = viewModel::testCue,
                     ),
                 )
@@ -369,5 +383,74 @@ class AudioCueSettingsTest {
             composeRule.onNodeWithText("Enter an integer >= 1").assertIsDisplayed()
             assertEquals(450, runBlocking { repo.settings.first().cueTimeIntervalSeconds })
         }
+    }
+
+    @Test
+    fun `custom voice packs card imports selects switches to Android TTS and deletes with confirmation`() {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zos ->
+            val manifest = """
+                {
+                  "schemaVersion": 1,
+                  "packId": "alex-coach",
+                  "displayName": "Coach Alex",
+                  "personId": "alex-kim",
+                  "personName": "Alex Kim",
+                  "clips": { "run_started": "run_started.wav" }
+                }
+            """.trimIndent()
+            zos.putNextEntry(ZipEntry("manifest.json"))
+            zos.write(manifest.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("run_started.wav"))
+            zos.write(byteArrayOf(0x52, 0x49, 0x46, 0x46))
+            zos.closeEntry()
+        }
+        val zipBytes = out.toByteArray()
+
+        composeRule.setContent {
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            RunTrackerTheme(dynamicColor = false) {
+                AudioCueSettingsScreen(
+                    uiState = uiState,
+                    callbacks = AudioCueSettingsCallbacks(
+                        onImportVoicePackClick = { viewModel.importVoicePack { ByteArrayInputStream(zipBytes) } },
+                        onSelectVoicePack = viewModel::selectVoicePack,
+                        onDeleteVoicePack = viewModel::deleteVoicePack,
+                        onDismissVoicePackFeedback = viewModel::clearVoicePackFeedback,
+                    ),
+                )
+            }
+        }
+
+        composeRule.waitUntil(3_000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            viewModel.uiState.value.settingsOrNull != null
+        }
+
+        composeRule.onNodeWithTag("cue_voice_packs_empty").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("cue_import_voice_pack_btn").performScrollTo().performClick()
+        composeRule.waitUntil(3_000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            viewModel.uiState.value.installedVoicePacks.size == 1 &&
+                viewModel.uiState.value.settingsOrNull?.cueVoicePackId == "alex-coach"
+        }
+
+        composeRule.onNodeWithTag("cue_voice_pack_row_alex-coach").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Coach Alex").assertIsDisplayed()
+        composeRule.onNodeWithText("Alex Kim • 1 clips").assertIsDisplayed()
+        composeRule.onNodeWithTag("cue_use_android_tts_btn").performScrollTo().performClick()
+        composeRule.waitUntil(3_000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            viewModel.uiState.value.settingsOrNull?.cueVoicePackId == null
+        }
+
+        composeRule.onNodeWithTag("cue_voice_pack_delete_alex-coach").performScrollTo().performClick()
+        composeRule.onNodeWithTag("cue_voice_pack_delete_confirm").performClick()
+        composeRule.waitUntil(3_000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            viewModel.uiState.value.installedVoicePacks.isEmpty()
+        }
+        composeRule.onNodeWithTag("cue_voice_packs_empty").performScrollTo().assertIsDisplayed()
     }
 }

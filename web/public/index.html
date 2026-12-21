@@ -45,6 +45,31 @@ docker compose run --rm build-release</code></pre>
                 </div>
             </section>
 
+            <section class="card" aria-labelledby="voice-packs-heading">
+                <div class="section-header">
+                    <div>
+                        <h2 id="voice-packs-heading">Custom Voice Packs</h2>
+                        <p class="section-note">Offline voice packs for RunTracker Audio Cue Settings.</p>
+                    </div>
+                    <div class="header-actions">
+                        <a href="./admin" class="btn-secondary nav-link">Voice Admin</a>
+                        <button type="button" id="refresh-voice-packs-btn" class="btn-secondary">Refresh</button>
+                    </div>
+                </div>
+
+                <div id="voice-pack-status" class="status-line" aria-live="polite">Checking custom voice packs...</div>
+                <div id="voice-pack-list" class="apk-list"></div>
+                <div id="voice-pack-empty" class="empty-box hidden">
+                    <p class="empty-title">No custom voice packs generated yet</p>
+                    <p class="empty-desc">Generate an offline voice pack locally on your Mac mini into <code>./voice_packs</code>:</p>
+                    <pre class="code-block"><code>python3 scripts/generate-voice-pack.py \
+  --person "Alex Kim" \
+  --name "Coach Alex" \
+  --sample /path/to/sample.wav \
+  --ref-text "Exact transcript of sample"</code></pre>
+                </div>
+            </section>
+
             <section class="card" aria-labelledby="viewer-heading">
                 <div class="section-header">
                     <div>
