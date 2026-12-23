@@ -19,6 +19,7 @@ import com.robinworld.runtracker.ui.theme.RunTrackerTheme
 import java.time.LocalDate
 import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -133,15 +134,15 @@ class AnalyticsScreenTest {
             }
         }
 
-        composeRule.onNodeWithTag("analytics_pmc_card").assertIsDisplayed()
-        composeRule.onNodeWithTag("analytics_pmc_chart").assertIsDisplayed()
-        composeRule.onNodeWithTag("analytics_pmc_range_D90").performClick()
-        assertEquals(PmcRange.D90, selectedRange)
-        composeRule.onNodeWithTag("analytics_pmc_range_Y1").performClick()
-        assertEquals(PmcRange.Y1, selectedRange)
+        composeRule.onNodeWithText("Analytics").assertIsDisplayed()
+        composeRule.onNodeWithText("Trends").assertDoesNotExist()
 
-        composeRule.onNodeWithTag("analytics_pace_zones_card").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("analytics_pace_zones_chart").assertIsDisplayed()
+        // Verify PR-first vertical section order: Personal Records Wall -> PMC -> Weekly Pace Zones
+        val prWallTop = composeRule.onNodeWithTag("analytics_pr_wall_section").fetchSemanticsNode().positionInRoot.y
+        val pmcTop = composeRule.onNodeWithTag("analytics_pmc_card").fetchSemanticsNode().positionInRoot.y
+        val zonesTop = composeRule.onNodeWithTag("analytics_pace_zones_card").fetchSemanticsNode().positionInRoot.y
+        assertTrue("Expected PR Wall above PMC ($prWallTop < $pmcTop)", prWallTop < pmcTop)
+        assertTrue("Expected PMC above Weekly Pace Zones ($pmcTop < $zonesTop)", pmcTop < zonesTop)
 
         composeRule.onNodeWithTag("analytics_pr_card_5K").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("20:00 • 4:00 /km").assertIsDisplayed()
@@ -153,5 +154,19 @@ class AnalyticsScreenTest {
 
         composeRule.onNodeWithTag("analytics_pr_card_MARATHON").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("analytics_pr_empty_MARATHON").assertTextContains("Not yet achieved")
+
+        composeRule.onNodeWithTag("analytics_pmc_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("analytics_pmc_chart").assertIsDisplayed()
+        composeRule.onNodeWithTag("analytics_pmc_range_D90").performClick()
+        assertEquals(PmcRange.D90, selectedRange)
+        composeRule.onNodeWithTag("analytics_pmc_range_Y1").performClick()
+        assertEquals(PmcRange.Y1, selectedRange)
+
+        composeRule.onNodeWithTag("analytics_pace_zones_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("analytics_pace_zones_chart").assertIsDisplayed()
+        composeRule.onNodeWithTag("analytics_pace_zones_legend").performScrollTo().assertIsDisplayed()
+        listOf("Z1 Recovery", "Z2 Easy", "Z3 Tempo", "Z4 Threshold", "Z5 Interval").forEach { label ->
+            composeRule.onNodeWithText(label).assertIsDisplayed()
+        }
     }
 }

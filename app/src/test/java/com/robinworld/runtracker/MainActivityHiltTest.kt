@@ -2,6 +2,9 @@ package com.robinworld.runtracker
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasParent
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -77,13 +80,14 @@ class MainActivityHiltTest {
     }
 
     @Test
-    fun `hilt graph wires Dashboard Trends Shoes History RunDetail and Settings end to end`() {
+    fun `hilt graph wires Track Runs Analytics Shoes RunDetail and Settings end to end`() {
         assertNotNull(runRepository)
         assertNotNull(shoeRepository)
         assertNotNull(userSettingsRepository)
         assertNotNull(runTrackingController)
 
-        composeRule.onNodeWithTag(TopLevelDestination.HOME.screenTestTag).assertIsDisplayed()
+        composeRule.onNodeWithTag(TopLevelDestination.TRACK.screenTestTag).assertIsDisplayed()
+        composeRule.onNodeWithTag("record_pre_run_view").assertIsDisplayed()
 
         // Seed completed run with trackpoints, shoe, and PR within the current local day
         // so running just after Monday 00:00 never drops the run into the previous ISO week.
@@ -167,26 +171,30 @@ class MainActivityHiltTest {
             runId
         }
 
-        // Home tab (DashboardRoute)
+        // Merged Runs tab (DashboardRoute + HistoryViewModel)
+        composeRule.onNodeWithTag(TopLevelDestination.RUNS.tabTestTag).performClick()
         composeRule.waitUntil(3_000L) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             runCatching {
                 composeRule.onNodeWithTag("dashboard_content").assertIsDisplayed()
+                composeRule.onNodeWithTag("history_run_card_$seededRunId").assertIsDisplayed()
                 true
             }.getOrDefault(false)
         }
-        composeRule.onNodeWithTag("dashboard_weekly_distance").assertTextContains("1.00 km")
+        composeRule.onNodeWithTag("dashboard_weekly_distance").performScrollTo().assertTextContains("1.00 km")
 
-        // Trends tab (AnalyticsRoute): PMC chart + 1K PR Wall + tapping 1K PR opens RunDetailRoute
-        composeRule.onNodeWithTag(TopLevelDestination.TRENDS.tabTestTag).performClick()
+        // PMC card on Runs tab navigates directly to Analytics tab
+        composeRule.onNodeWithTag("dashboard_pmc_card").performScrollTo().performClick()
         composeRule.waitUntil(3_000L) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             runCatching {
+                composeRule.onNodeWithTag(TopLevelDestination.ANALYTICS.screenTestTag).assertIsDisplayed()
                 composeRule.onNodeWithTag("analytics_content").assertIsDisplayed()
                 true
             }.getOrDefault(false)
         }
-        composeRule.onNodeWithTag("analytics_pmc_chart").assertIsDisplayed()
+        composeRule.onNode(hasText("Analytics") and hasParent(hasTestTag("analytics_content"))).assertIsDisplayed()
+        composeRule.onNodeWithTag("analytics_pmc_chart").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("analytics_pr_card_1K").performScrollTo().performClick()
         composeRule.waitUntil(3_000L) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
@@ -220,7 +228,7 @@ class MainActivityHiltTest {
         }
         composeRule.onNodeWithTag("shoes_back_btn").performClick()
 
-        // More -> General Settings -> toggle Miles -> Back -> Home shows mi
+        // More -> General Settings -> toggle Miles -> Back -> Runs shows mi
         composeRule.onNodeWithTag("more_general_settings_item").performClick()
         composeRule.waitUntil(3_000L) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
@@ -232,25 +240,17 @@ class MainActivityHiltTest {
         composeRule.onNodeWithTag("general_unit_mile").performScrollTo().performClick()
         composeRule.onNodeWithTag("general_settings_back_btn").performClick()
 
-        composeRule.onNodeWithTag(TopLevelDestination.HOME.tabTestTag).performClick()
-        composeRule.waitUntil(3_000L) {
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            runCatching {
-                composeRule.onNodeWithTag("dashboard_weekly_distance").assertTextContains("0.62 mi")
-                true
-            }.getOrDefault(false)
-        }
-
-        // Runs tab -> HistoryRoute -> RunDetailRoute -> Edit -> Delete
         composeRule.onNodeWithTag(TopLevelDestination.RUNS.tabTestTag).performClick()
         composeRule.waitUntil(3_000L) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             runCatching {
-                composeRule.onNodeWithTag("history_run_card_$seededRunId").assertIsDisplayed()
+                composeRule.onNodeWithTag("dashboard_weekly_distance").performScrollTo().assertTextContains("0.62 mi")
                 true
             }.getOrDefault(false)
         }
-        composeRule.onNodeWithTag("history_run_card_$seededRunId").performClick()
+
+        // Open seeded run from merged Runs tab -> RunDetailRoute -> Delete -> empty state
+        composeRule.onNodeWithTag("history_run_card_$seededRunId").performScrollTo().performClick()
         composeRule.waitUntil(3_000L) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             runCatching {
@@ -264,7 +264,7 @@ class MainActivityHiltTest {
         composeRule.waitUntil(3_000L) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             runCatching {
-                composeRule.onNodeWithTag("history_empty_no_runs").assertIsDisplayed()
+                composeRule.onNodeWithTag("dashboard_empty_state").assertIsDisplayed()
                 true
             }.getOrDefault(false)
         }

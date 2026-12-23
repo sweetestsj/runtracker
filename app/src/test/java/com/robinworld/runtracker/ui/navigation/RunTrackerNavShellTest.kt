@@ -9,6 +9,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.navigation.compose.rememberNavController
 import com.robinworld.runtracker.BuildConfig
 import com.robinworld.runtracker.ui.theme.RunTrackerTheme
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -24,17 +25,28 @@ class RunTrackerNavShellTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun `5-tab navigation shell switches between Home Runs Track Trends and More idempotently`() {
+    fun `4-tab navigation shell lands on Track and switches cleanly in order Track Runs Analytics More`() {
+        assertEquals(
+            listOf("Track", "Runs", "Analytics", "More"),
+            TopLevelDestination.entries.map { it.label },
+        )
+
         composeRule.setContent {
             RunTrackerTheme(dynamicColor = false) {
                 RunTrackerNavShell()
             }
         }
 
-        // Starts on Home (Dashboard)
-        composeRule.onNodeWithTag(TopLevelDestination.HOME.screenTestTag).assertIsDisplayed()
+        // Starts on Track tab
+        composeRule.onNodeWithTag(TopLevelDestination.TRACK.screenTestTag).assertIsDisplayed()
 
-        // Navigate across all 5 tabs
+        // Verify left-to-right tab ordering in bottom bar
+        val tabX = TopLevelDestination.entries.map { dest ->
+            composeRule.onNodeWithTag(dest.tabTestTag).fetchSemanticsNode().positionInRoot.x
+        }
+        assertTrue("Expected tab X coordinates strictly ascending, got $tabX", tabX.zipWithNext().all { (a, b) -> a < b })
+
+        // Navigate across all 4 tabs
         TopLevelDestination.entries.forEach { destination ->
             composeRule.onNodeWithTag(destination.tabTestTag).performClick()
             composeRule.onNodeWithTag(destination.screenTestTag).assertIsDisplayed()
@@ -46,14 +58,16 @@ class RunTrackerNavShellTest {
     }
 
     @Test
-    fun `More tab navigates to General Settings and Shoes and Home empty CTA navigates to Track`() {
+    fun `More tab navigates to General Settings and Shoes and Runs empty CTA navigates to Track`() {
         composeRule.setContent {
             RunTrackerTheme(dynamicColor = false) {
                 RunTrackerNavShell()
             }
         }
 
-        // Dashboard empty state Start a Run CTA opens Track tab
+        // Switch to Runs empty state -> Start a Run CTA opens Track tab
+        composeRule.onNodeWithTag(TopLevelDestination.RUNS.tabTestTag).performClick()
+        composeRule.onNodeWithTag(TopLevelDestination.RUNS.screenTestTag).assertIsDisplayed()
         composeRule.onNodeWithTag("dashboard_start_run_btn").performClick()
         composeRule.onNodeWithTag(TopLevelDestination.TRACK.screenTestTag).assertIsDisplayed()
 

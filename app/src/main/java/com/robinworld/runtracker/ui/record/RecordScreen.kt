@@ -462,11 +462,30 @@ private fun PreRunView(
             }
         }
 
+        Button(
+            onClick = callbacks.onStartRun,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .testTag("start_run_btn"),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.PlayArrow,
+                contentDescription = null,
+                modifier = Modifier.padding(end = 8.dp),
+            )
+            Text(
+                text = "Start Run",
+                style = MaterialTheme.typography.titleMedium,
+            )
+        }
+
         // Auto-Pause quick toggle
         Card(
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             ),
+            modifier = Modifier.testTag("pre_run_auto_pause_card"),
         ) {
             Row(
                 modifier = Modifier
@@ -492,26 +511,6 @@ private fun PreRunView(
                     modifier = Modifier.testTag("pre_run_auto_pause_switch"),
                 )
             }
-        }
-
-        Spacer(modifier = Modifier.height(4.dp))
-
-        Button(
-            onClick = callbacks.onStartRun,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(56.dp)
-                .testTag("start_run_btn"),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.PlayArrow,
-                contentDescription = null,
-                modifier = Modifier.padding(end = 8.dp),
-            )
-            Text(
-                text = "Start Run",
-                style = MaterialTheme.typography.titleMedium,
-            )
         }
     }
 }

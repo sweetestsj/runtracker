@@ -114,6 +114,12 @@ class RecordScreenTest {
         composeRule.onNodeWithTag("quick_cue_full_settings_btn").performClick()
         assertTrue(fullSettingsOpened)
 
+        val cueChipTop = composeRule.onNodeWithTag("audio_cue_summary_chip").fetchSemanticsNode().positionInRoot.y
+        val startBtnTop = composeRule.onNodeWithTag("start_run_btn").fetchSemanticsNode().positionInRoot.y
+        val autoPauseCardTop = composeRule.onNodeWithTag("pre_run_auto_pause_card").fetchSemanticsNode().positionInRoot.y
+        assertTrue("Expected cue chip above Start Run ($cueChipTop < $startBtnTop)", cueChipTop < startBtnTop)
+        assertTrue("Expected Start Run above Auto-Pause ($startBtnTop < $autoPauseCardTop)", startBtnTop < autoPauseCardTop)
+
         composeRule.onNodeWithTag("start_run_btn").performScrollTo().performClick()
         assertTrue(started)
     }

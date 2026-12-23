@@ -20,8 +20,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DirectionsRun
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -30,10 +34,14 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,35 +71,51 @@ import com.robinworld.runtracker.domain.analytics.VolumeRange
 import com.robinworld.runtracker.domain.analytics.WeeklySummary
 import com.robinworld.runtracker.domain.metrics.UnitFormatter
 import com.robinworld.runtracker.ui.components.RouteThumbnailCanvas
+import com.robinworld.runtracker.ui.history.HistoryFilterControls
+import com.robinworld.runtracker.ui.history.HistoryRunCard
+import com.robinworld.runtracker.ui.history.HistoryScreenCallbacks
+import com.robinworld.runtracker.ui.history.HistoryUiState
+import com.robinworld.runtracker.ui.history.HistoryViewModel
 import com.robinworld.runtracker.ui.navigation.TopLevelDestination
-import java.util.Locale
 import kotlin.math.roundToLong
+
+const val DEFAULT_VISIBLE_RECENT_RUNS = 5
 
 data class DashboardCallbacks(
     val onVolumeRangeSelected: (VolumeRange) -> Unit = {},
     val onVolumeBucketSelected: (Int?) -> Unit = {},
     val onRunClick: (Long) -> Unit = {},
-    val onOpenTrends: () -> Unit = {},
+    val onOpenAnalytics: () -> Unit = {},
     val onOpenTrack: () -> Unit = {},
 )
 
 @Composable
 fun DashboardRoute(
     onRunClick: (Long) -> Unit,
-    onOpenTrends: () -> Unit,
+    onOpenAnalytics: () -> Unit,
     onOpenTrack: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: DashboardViewModel = hiltViewModel(),
+    historyViewModel: HistoryViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val historyUiState by historyViewModel.uiState.collectAsStateWithLifecycle()
     DashboardScreen(
         uiState = uiState,
         callbacks = DashboardCallbacks(
             onVolumeRangeSelected = viewModel::onVolumeRangeSelected,
             onVolumeBucketSelected = viewModel::onVolumeBucketSelected,
             onRunClick = onRunClick,
-            onOpenTrends = onOpenTrends,
+            onOpenAnalytics = onOpenAnalytics,
             onOpenTrack = onOpenTrack,
+        ),
+        historyUiState = historyUiState,
+        historyCallbacks = HistoryScreenCallbacks(
+            onSearchQueryChanged = historyViewModel::onSearchQueryChanged,
+            onRunTypeFilterToggled = historyViewModel::onRunTypeFilterToggled,
+            onShoeFilterToggled = historyViewModel::onShoeFilterToggled,
+            onOnlyWithPrsToggled = historyViewModel::onOnlyWithPrsToggled,
+            onClearFilters = historyViewModel::onClearFilters,
         ),
         modifier = modifier,
     )
@@ -102,14 +126,19 @@ fun DashboardScreen(
     uiState: DashboardUiState,
     callbacks: DashboardCallbacks,
     modifier: Modifier = Modifier,
+    historyUiState: HistoryUiState? = null,
+    historyCallbacks: HistoryScreenCallbacks = HistoryScreenCallbacks(),
 ) {
     Box(
         modifier = modifier
             .fillMaxSize()
-            .testTag(TopLevelDestination.HOME.screenTestTag),
+            .testTag(TopLevelDestination.RUNS.screenTestTag),
     ) {
-        when (val settingsState = uiState.settingsState) {
-            UserSettingsLoadState.Loading -> {
+        val settingsState = uiState.settingsState
+        val historySettingsState = historyUiState?.settingsState
+        when {
+            settingsState is UserSettingsLoadState.Loading ||
+                historySettingsState is UserSettingsLoadState.Loading -> {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -120,7 +149,8 @@ fun DashboardScreen(
                 }
             }
 
-            is UserSettingsLoadState.Error -> {
+            settingsState is UserSettingsLoadState.Error ||
+                historySettingsState is UserSettingsLoadState.Error -> {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -137,10 +167,12 @@ fun DashboardScreen(
                 }
             }
 
-            is UserSettingsLoadState.Ready -> {
+            settingsState is UserSettingsLoadState.Ready -> {
                 val unit = settingsState.settings.distanceUnit
                 val snapshot = uiState.snapshot
-                if (snapshot == null || !uiState.hasAnyCompletedRuns) {
+                val noCompletedRuns = !uiState.hasAnyCompletedRuns ||
+                    (historyUiState != null && historyUiState.totalCompletedRunsCount == 0)
+                if (snapshot == null || noCompletedRuns) {
                     DashboardEmptyState(
                         weeklyGoalMeters = settingsState.settings.weeklyDistanceGoalMeters,
                         unit = unit,
@@ -154,6 +186,8 @@ fun DashboardScreen(
                         selectedBucketIndex = uiState.selectedVolumeBucketIndex,
                         recentRuns = uiState.recentRuns,
                         callbacks = callbacks,
+                        historyUiState = historyUiState,
+                        historyCallbacks = historyCallbacks,
                     )
                 }
             }
@@ -176,7 +210,7 @@ private fun DashboardEmptyState(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Text(
-            text = "Dashboard",
+            text = "Runs",
             style = MaterialTheme.typography.headlineMedium,
             color = MaterialTheme.colorScheme.onBackground,
         )
@@ -241,7 +275,12 @@ private fun DashboardContent(
     selectedBucketIndex: Int?,
     recentRuns: List<DashboardRecentRunUiModel>,
     callbacks: DashboardCallbacks,
+    historyUiState: HistoryUiState?,
+    historyCallbacks: HistoryScreenCallbacks,
 ) {
+    var isExpanded by rememberSaveable { mutableStateOf(false) }
+    var showSearchFilters by rememberSaveable { mutableStateOf(false) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -251,17 +290,172 @@ private fun DashboardContent(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text(
-            text = "Dashboard",
+            text = "Runs",
             style = MaterialTheme.typography.headlineMedium,
             color = MaterialTheme.colorScheme.onBackground,
         )
 
+        // 1. Recent Runs (5 visible by default + Show More / Show Less + collapsible Search & Filter)
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("dashboard_recent_runs_section"),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Recent Runs",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (historyUiState != null) {
+                    val hasActiveFilters = historyUiState.filterCriteria.hasActiveFilters
+                    FilterChip(
+                        selected = showSearchFilters || hasActiveFilters,
+                        onClick = { showSearchFilters = !showSearchFilters },
+                        label = {
+                            Text(
+                                text = "Search & Filter",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.FilterList,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        modifier = Modifier.testTag("runs_search_filter_toggle"),
+                    )
+                }
+            }
+
+            if (historyUiState != null) {
+                if (showSearchFilters) {
+                    HistoryFilterControls(
+                        criteria = historyUiState.filterCriteria,
+                        availableShoes = historyUiState.availableShoes,
+                        callbacks = historyCallbacks,
+                        horizontalPadding = 0.dp,
+                        showClearButton = true,
+                    )
+                }
+
+                val matchingRuns = historyUiState.runs
+                if (matchingRuns.isEmpty()) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("history_empty_no_matches"),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "No matching runs",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "Try clearing your search or filter chips.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                            if (historyUiState.filterCriteria.hasActiveFilters) {
+                                AssistChip(
+                                    onClick = historyCallbacks.onClearFilters,
+                                    label = { Text("Clear Filters") },
+                                    modifier = Modifier.testTag("history_empty_clear_filters_btn"),
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val visibleRuns = if (isExpanded) {
+                        matchingRuns
+                    } else {
+                        matchingRuns.take(DEFAULT_VISIBLE_RECENT_RUNS)
+                    }
+                    val hiddenCount = (matchingRuns.size - DEFAULT_VISIBLE_RECENT_RUNS).coerceAtLeast(0)
+
+                    visibleRuns.forEach { run ->
+                        HistoryRunCard(
+                            run = run,
+                            unit = unit,
+                            onClick = { callbacks.onRunClick(run.id) },
+                        )
+                    }
+
+                    if (hiddenCount > 0) {
+                        OutlinedButton(
+                            onClick = { isExpanded = !isExpanded },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("runs_show_more_btn"),
+                        ) {
+                            Icon(
+                                imageVector = if (isExpanded) {
+                                    Icons.Rounded.ExpandLess
+                                } else {
+                                    Icons.Rounded.ExpandMore
+                                },
+                                contentDescription = null,
+                                modifier = Modifier.padding(end = 6.dp),
+                            )
+                            Text(
+                                text = if (isExpanded) {
+                                    "Show Less"
+                                } else {
+                                    "Show More ($hiddenCount more)"
+                                },
+                            )
+                        }
+                    }
+                }
+            } else if (recentRuns.isNotEmpty()) {
+                val visibleFallback = if (isExpanded) {
+                    recentRuns
+                } else {
+                    recentRuns.take(DEFAULT_VISIBLE_RECENT_RUNS)
+                }
+                visibleFallback.forEach { run ->
+                    RecentRunCard(
+                        run = run,
+                        unit = unit,
+                        onClick = { callbacks.onRunClick(run.id) },
+                    )
+                }
+            }
+        }
+
+        // 2. Activity Heatmap
+        ActivityHeatmapCard(
+            heatmapDays = snapshot.heatmapDays,
+            totalRunCount = snapshot.totalRunCount,
+        )
+
+        // 3. This Week goal & streak
         WeeklyGoalProgressCard(
             weekly = snapshot.weeklySummary,
             streak = snapshot.streak,
             unit = unit,
         )
 
+        // 4. Volume (4W / 12W / 1Y)
         VolumeBarChartCard(
             selectedRange = selectedRange,
             buckets = snapshot.volumeBuckets,
@@ -271,35 +465,11 @@ private fun DashboardContent(
             onBucketSelected = callbacks.onVolumeBucketSelected,
         )
 
-        ActivityHeatmapCard(
-            heatmapDays = snapshot.heatmapDays,
-            totalRunCount = snapshot.totalRunCount,
-        )
-
+        // 5. Fitness / Fatigue / Form (PMC) summary linking to Analytics tab
         PmcSummaryCard(
             pmc = snapshot.pmcSummary,
-            onOpenTrends = callbacks.onOpenTrends,
+            onOpenAnalytics = callbacks.onOpenAnalytics,
         )
-
-        if (recentRuns.isNotEmpty()) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.testTag("dashboard_recent_runs_section"),
-            ) {
-                Text(
-                    text = "Recent Runs",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                recentRuns.forEach { run ->
-                    RecentRunCard(
-                        run = run,
-                        unit = unit,
-                        onClick = { callbacks.onRunClick(run.id) },
-                    )
-                }
-            }
-        }
     }
 }
 
@@ -724,7 +894,7 @@ private fun ActivityHeatmapCard(
 @Composable
 private fun PmcSummaryCard(
     pmc: PmcSummary,
-    onOpenTrends: () -> Unit,
+    onOpenAnalytics: () -> Unit,
 ) {
     val badgeColor = when (pmc.formStatus) {
         FormStatus.FRESH -> MaterialTheme.colorScheme.primaryContainer
@@ -743,7 +913,7 @@ private fun PmcSummaryCard(
     }
 
     Card(
-        onClick = onOpenTrends,
+        onClick = onOpenAnalytics,
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         ),

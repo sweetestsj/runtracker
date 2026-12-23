@@ -5,25 +5,55 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <path
-        android:fillAlpha="0.30"
-        android:fillColor="#FF000000"
-        android:pathData="M34,64 A6,6 0 1,0 34,76 A6,6 0 1,0 34,64 Z" />
-
+    <!-- Upper-right 5-bar monochrome voice coaching soundwave -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M34,70 C40,71 43,62 49,55 C54,49 58,57 66,47"
-        android:strokeColor="#FF000000"
+        android:pathData="M54.0,39.0 L54.0,44.0"
+        android:strokeColor="#FFFFFFFF"
         android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:strokeWidth="5.0" />
-
+        android:strokeWidth="3.2" />
     <path
-        android:fillColor="#FF000000"
-        android:pathData="M34,66.4 A3.6,3.6 0 1,0 34,73.6 A3.6,3.6 0 1,0 34,66.4 Z" />
-
+        android:fillColor="#00000000"
+        android:pathData="M59.6,35.5 L59.6,47.5"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.2" />
     <path
-        android:fillColor="#FF000000"
-        android:fillType="evenOdd"
-        android:pathData="M66,27 C61.03,27 57,31.03 57,36 C57,41.8 66,48.5 66,48.5 C66,48.5 75,41.8 75,36 C75,31.03 70.97,27 66,27 Z M66,32.2 A3.8,3.8 0 1,0 66,39.8 A3.8,3.8 0 1,0 66,32.2 Z" />
+        android:fillColor="#00000000"
+        android:pathData="M65.2,32.0 L65.2,51.0"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.2" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M70.8,35.5 L70.8,47.5"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.2" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M76.4,39.0 L76.4,44.0"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.2" />
+
+    <!-- Left/lower-center monochrome running shoe with even-odd lace cutouts -->
+    <group
+        android:pivotX="47"
+        android:pivotY="59"
+        android:rotation="12"
+        android:scaleX="0.90"
+        android:scaleY="0.90"
+        android:translateX="3"
+        android:translateY="5">
+
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M24.5,60.5 C24,55 24.5,48.5 26.8,45.5 C27.8,44.2 29.8,44.2 31.2,45.6 C34.2,49 38.8,51.2 43.2,49.5 C45.2,48.7 46.2,46.2 47.4,45.2 C48.4,44.3 49.8,44.8 50.8,46.2 L60.2,54.2 C65.2,55.0 69.8,56.5 71.2,59.2 C71.7,60.1 71.2,61.0 70.0,61.0 L25.5,61.0 C24.8,61.0 24.5,60.8 24.5,60.5 Z M52.2,49.0 L50.1,51.5 L48.8,50.4 L50.9,47.9 Z M55.2,51.6 L53.1,54.1 L51.8,53.0 L53.9,50.5 Z M58.2,54.2 L56.1,56.7 L54.8,55.6 L56.9,53.1 Z" />
+
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M25.0,63.2 L71.4,63.2 C72.7,63.2 73.5,64.0 73.1,65.0 C71.8,67.6 66.8,68.8 58.2,68.6 C52.4,68.4 48.0,67.5 43.8,67.5 C38.8,67.5 31.6,68.4 26.2,68.2 C24.3,68.1 23.2,66.8 23.5,65.2 C23.7,64.0 24.2,63.2 25.0,63.2 Z" />
+    </group>
 </vector>
