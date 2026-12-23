@@ -207,34 +207,254 @@ class VoiceCueSpeakerTest {
     }
 
     @Test
-    fun `AndroidTtsEngine buildSpeakParams and speakSegmentsInternal apply KEY_PARAM_VOLUME and KEY_PARAM_SESSION_ID`() {
+    fun `AndroidTtsEngine emits KEY_PARAM_SESSION_ID and KEY_PARAM_VOLUME enforces enhancerInitFailed no-retry and releases on shutdown`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val engine = AndroidTtsEngine(context)
 
-        val attenuatedParams = engine.buildSpeakParams(CueVolumePolicy.resolve(0.7f), sessionId = 42)
-        assertEquals(0.7f, attenuatedParams.getFloat(android.speech.tts.TextToSpeech.Engine.KEY_PARAM_VOLUME), 0.0f)
-        assertEquals(42, attenuatedParams.getInt(android.speech.tts.TextToSpeech.Engine.KEY_PARAM_SESSION_ID, -1))
+        // 1. Direct buildSpeakParams checks
+        val paramEngine = AndroidTtsEngine(context)
+        val attenuatedParams = paramEngine.buildSpeakParams(CueVolumePolicy.resolve(0.7f), sessionId = 42)
+        assertEquals(0.7f, attenuatedParams.getFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME), 0.0f)
+        assertEquals(42, attenuatedParams.getInt(TextToSpeech.Engine.KEY_PARAM_SESSION_ID, -1))
+        val boostedNoSession = paramEngine.buildSpeakParams(CueVolumePolicy.resolve(1.8f), sessionId = 0)
+        assertEquals(1.0f, boostedNoSession.getFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME), 0.0f)
+        assertFalse(boostedNoSession.containsKey(TextToSpeech.Engine.KEY_PARAM_SESSION_ID))
 
-        val boostedNoSession = engine.buildSpeakParams(CueVolumePolicy.resolve(1.8f), sessionId = 0)
-        assertEquals(1.0f, boostedNoSession.getFloat(android.speech.tts.TextToSpeech.Engine.KEY_PARAM_VOLUME), 0.0f)
-        assertFalse(boostedNoSession.containsKey(android.speech.tts.TextToSpeech.Engine.KEY_PARAM_SESSION_ID))
-
+        // 2. Working enhancer: emits sessionId & volume in Bundle, applies 600 mB, disables at 0.8f, releases on shutdown
+        var fakeEnhancerGain: Int? = null
+        var fakeEnhancerEnabled = false
+        var fakeEnhancerReleased = false
+        var factoryCalls = 0
+        val engine = AndroidTtsEngine(context).apply {
+            sessionIdProvider = { 42 }
+            loudnessBoostFactory = {
+                factoryCalls++
+                object : CueLoudnessBoost {
+                    override fun setTargetGain(gainMb: Int) {
+                        fakeEnhancerGain = gainMb
+                    }
+                    override var enabled: Boolean
+                        get() = fakeEnhancerEnabled
+                        set(value) {
+                            fakeEnhancerEnabled = value
+                        }
+                    override fun release() {
+                        fakeEnhancerReleased = true
+                    }
+                }
+            }
+        }
         val dummyTts = TextToSpeech(context) {}
-        engine.setVolume(0.8f)
         val capturedBundles = ArrayList<android.os.Bundle>()
-        val ok = engine.speakSegmentsInternal(
-            instance = dummyTts,
-            segments = listOf(CueSpeechSegment("Half kilometer in.")),
-            utteranceId = "cue_vol",
-            speakCall = { _, _, _, params, _ ->
-                capturedBundles.add(params)
-                TextToSpeech.SUCCESS
-            },
+        engine.setVolume(1.5f)
+        assertTrue(
+            engine.speakSegmentsInternal(
+                instance = dummyTts,
+                segments = listOf(CueSpeechSegment("Half kilometer in.")),
+                utteranceId = "cue_boost",
+                speakCall = { _, _, _, params, _ ->
+                    capturedBundles.add(params)
+                    TextToSpeech.SUCCESS
+                },
+            ),
         )
-        assertTrue(ok)
-        assertEquals(1, capturedBundles.size)
-        assertEquals(0.8f, capturedBundles.single().getFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME), 0.0f)
+        assertEquals(1, factoryCalls)
+        assertEquals(600, fakeEnhancerGain)
+        assertTrue(fakeEnhancerEnabled)
+        assertEquals(1.0f, capturedBundles.last().getFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME), 0.0f)
+        assertEquals(42, capturedBundles.last().getInt(TextToSpeech.Engine.KEY_PARAM_SESSION_ID, -1))
+
+        // Lowering to 0.8f disables boost and emits attenuated volume
+        engine.setVolume(0.8f)
+        assertTrue(
+            engine.speakSegmentsInternal(
+                instance = dummyTts,
+                segments = listOf(CueSpeechSegment("Lowered cue.")),
+                utteranceId = "cue_low",
+                speakCall = { _, _, _, params, _ ->
+                    capturedBundles.add(params)
+                    TextToSpeech.SUCCESS
+                },
+            ),
+        )
+        assertEquals(0, fakeEnhancerGain)
+        assertFalse(fakeEnhancerEnabled)
+        assertEquals(0.8f, capturedBundles.last().getFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME), 0.0f)
+        assertEquals(42, capturedBundles.last().getInt(TextToSpeech.Engine.KEY_PARAM_SESSION_ID, -1))
+
+        engine.shutdown()
+        assertTrue(fakeEnhancerReleased)
+
+        // 3. Factory throw sets enhancerInitFailed -> MUST NOT retry on subsequent calls
+        var throwFactoryCalls = 0
+        val failingEngine = AndroidTtsEngine(context).apply {
+            sessionIdProvider = { 99 }
+            loudnessBoostFactory = {
+                throwFactoryCalls++
+                throw UnsupportedOperationException("Device lacks LoudnessEnhancer")
+            }
+        }
+        failingEngine.setVolume(1.8f)
+        assertTrue(
+            failingEngine.speakSegmentsInternal(
+                instance = dummyTts,
+                segments = listOf(CueSpeechSegment("First cue.")),
+                utteranceId = "cue_f1",
+                speakCall = { _, _, _, _, _ -> TextToSpeech.SUCCESS },
+            ),
+        )
+        assertTrue(
+            failingEngine.speakSegmentsInternal(
+                instance = dummyTts,
+                segments = listOf(CueSpeechSegment("Second cue.")),
+                utteranceId = "cue_f2",
+                speakCall = { _, _, _, _, _ -> TextToSpeech.SUCCESS },
+            ),
+        )
+        assertEquals("enhancerInitFailed must prevent retrying factory", 1, throwFactoryCalls)
+        failingEngine.shutdown()
+
+        // 4. setTargetGain throw releases broken enhancer and sets enhancerInitFailed (no retry)
+        var gainThrowCalls = 0
+        var brokenReleased = false
+        val gainThrowEngine = AndroidTtsEngine(context).apply {
+            sessionIdProvider = { 101 }
+            loudnessBoostFactory = {
+                gainThrowCalls++
+                object : CueLoudnessBoost {
+                    override fun setTargetGain(gainMb: Int) {
+                        throw RuntimeException("DSP error")
+                    }
+                    override var enabled: Boolean = false
+                    override fun release() {
+                        brokenReleased = true
+                    }
+                }
+            }
+        }
+        gainThrowEngine.setVolume(1.8f)
+        assertTrue(
+            gainThrowEngine.speakSegmentsInternal(
+                instance = dummyTts,
+                segments = listOf(CueSpeechSegment("First gain fail.")),
+                utteranceId = "cue_g1",
+                speakCall = { _, _, _, _, _ -> TextToSpeech.SUCCESS },
+            ),
+        )
+        assertTrue(brokenReleased)
+        assertTrue(
+            gainThrowEngine.speakSegmentsInternal(
+                instance = dummyTts,
+                segments = listOf(CueSpeechSegment("Second gain fail.")),
+                utteranceId = "cue_g2",
+                speakCall = { _, _, _, _, _ -> TextToSpeech.SUCCESS },
+            ),
+        )
+        assertEquals("setTargetGain throw must prevent retrying factory", 1, gainThrowCalls)
+        gainThrowEngine.shutdown()
+
+        // 5. Concurrent setVolume(1.5f) / setVolume(0.8f) + syncLoudnessEnhancer() convergence: final 0.8f leaves enhancer disabled
+        val finalEnabled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val raceEngine = AndroidTtsEngine(context).apply {
+            sessionIdProvider = { 202 }
+            loudnessBoostFactory = {
+                object : CueLoudnessBoost {
+                    override fun setTargetGain(gainMb: Int) = Unit
+                    override var enabled: Boolean
+                        get() = finalEnabled.get()
+                        set(value) {
+                            finalEnabled.set(value)
+                        }
+                    override fun release() {
+                        finalEnabled.set(false)
+                    }
+                }
+            }
+        }
+        val pool = Executors.newFixedThreadPool(4)
+        val latch = CountDownLatch(2)
+        pool.submit {
+            repeat(50) { i ->
+                raceEngine.setVolume(1.5f)
+                raceEngine.speakSegmentsInternal(
+                    instance = dummyTts,
+                    segments = listOf(CueSpeechSegment("High $i")),
+                    utteranceId = "cue_h_$i",
+                    speakCall = { _, _, _, _, _ -> TextToSpeech.SUCCESS },
+                )
+            }
+            latch.countDown()
+        }
+        pool.submit {
+            repeat(50) { i ->
+                raceEngine.setVolume(0.8f)
+                raceEngine.speakSegmentsInternal(
+                    instance = dummyTts,
+                    segments = listOf(CueSpeechSegment("Low $i")),
+                    utteranceId = "cue_l_$i",
+                    speakCall = { _, _, _, _, _ -> TextToSpeech.SUCCESS },
+                )
+            }
+            latch.countDown()
+        }
+        assertTrue(latch.await(5, TimeUnit.SECONDS))
+        pool.shutdownNow()
+        raceEngine.setVolume(0.8f)
+        assertTrue(
+            raceEngine.speakSegmentsInternal(
+                instance = dummyTts,
+                segments = listOf(CueSpeechSegment("Converged.")),
+                utteranceId = "cue_conv",
+                speakCall = { _, _, _, _, _ -> TextToSpeech.SUCCESS },
+            ),
+        )
+        assertFalse("Boost must remain disabled when final cueVolume <= 1.0f", finalEnabled.get())
+        raceEngine.shutdown()
         dummyTts.shutdown()
+    }
+
+    @Test
+    fun `switching from PAUSE_MUSIC to denied DUCK_MUSIC and throwing requestFocus fail closed cleanly`() {
+        val focus = CountingAudioFocusController(grantFocus = true)
+        val fakeTts = FakeTtsEngine()
+        val speaker = VoiceCueSpeaker(fakeTts, focus)
+
+        // Start PAUSE_MUSIC (granted)
+        speaker.speak("First pause cue", musicBehavior = CueMusicBehavior.PAUSE_MUSIC)
+        assertTrue(focus.active)
+        assertEquals(1, focus.requestCount)
+        assertEquals(0, focus.abandonCount)
+
+        // Switch to DUCK_MUSIC when denied -> abandons PAUSE_MUSIC, tries DUCK_MUSIC, still speaks, never double-abandons
+        focus.grantFocus = false
+        speaker.speak("Denied duck cue", musicBehavior = CueMusicBehavior.DUCK_MUSIC)
+        assertFalse(focus.active)
+        assertEquals(2, focus.requestCount)
+        assertEquals(1, focus.abandonCount)
+        assertEquals(2, fakeTts.spokenItems.size)
+        fakeTts.listener!!.onDone(fakeTts.spokenItems.last().first)
+        assertEquals(1, focus.abandonCount)
+
+        // Throwing requestFocus (e.g., OEM SecurityException) fails closed without leaking activeUtteranceId or crashing
+        val throwingFocus = object : AudioFocusController {
+            var abandonCalls = 0
+            override fun requestTransientDuckFocus(): Boolean = throw SecurityException("Denied by OEM")
+            override fun requestFocus(behavior: CueMusicBehavior): Boolean = throw SecurityException("Denied by OEM")
+            override fun abandonFocus() {
+                abandonCalls++
+            }
+        }
+        val safeTts = FakeTtsEngine()
+        val safeSpeaker = VoiceCueSpeaker(safeTts, throwingFocus)
+        assertTrue(safeSpeaker.speakSegments(listOf(CueSpeechSegment("Cue despite focus exception"))))
+        assertEquals(1, safeTts.spokenItems.size)
+        assertEquals(0, throwingFocus.abandonCalls)
+        safeTts.listener!!.onDone(safeTts.spokenItems.single().first)
+        assertEquals(0, throwingFocus.abandonCalls)
+
+        // Throwing requestFocus + speak failure cleans up cleanly
+        safeTts.shouldFailSpeak = true
+        assertFalse(safeSpeaker.speakSegments(listOf(CueSpeechSegment("Will fail speak"))))
+        assertEquals(0, throwingFocus.abandonCalls)
     }
 
     @Test

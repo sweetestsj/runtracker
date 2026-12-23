@@ -41,6 +41,94 @@ object NoOpVoiceClipPlayer : VoiceClipPlayer {
     override fun shutdown() = Unit
 }
 
+internal interface CueLoudnessBoost {
+    fun setTargetGain(gainMb: Int)
+    var enabled: Boolean
+    fun release()
+}
+
+internal class AndroidCueLoudnessBoost(sessionId: Int) : CueLoudnessBoost {
+    private val delegate = LoudnessEnhancer(sessionId)
+
+    override fun setTargetGain(gainMb: Int) {
+        delegate.setTargetGain(gainMb)
+    }
+
+    override var enabled: Boolean
+        get() = delegate.enabled
+        set(value) {
+            delegate.enabled = value
+        }
+
+    override fun release() {
+        delegate.release()
+    }
+}
+
+internal interface ClipMediaPlayer {
+    val audioSessionId: Int
+    fun setAudioAttributes(attributes: AudioAttributes)
+    fun setDataSource(path: String)
+    fun setVolume(leftVolume: Float, rightVolume: Float)
+    fun setOnCompletionListener(listener: ((ClipMediaPlayer) -> Unit)?)
+    fun setOnErrorListener(listener: ((ClipMediaPlayer, Int, Int) -> Boolean)?)
+    fun prepare()
+    fun start()
+    fun stop()
+    fun release()
+}
+
+internal class AndroidClipMediaPlayer : ClipMediaPlayer {
+    private val delegate = MediaPlayer()
+
+    override val audioSessionId: Int
+        get() = delegate.audioSessionId
+
+    override fun setAudioAttributes(attributes: AudioAttributes) {
+        delegate.setAudioAttributes(attributes)
+    }
+
+    override fun setDataSource(path: String) {
+        delegate.setDataSource(path)
+    }
+
+    override fun setVolume(leftVolume: Float, rightVolume: Float) {
+        delegate.setVolume(leftVolume, rightVolume)
+    }
+
+    override fun setOnCompletionListener(listener: ((ClipMediaPlayer) -> Unit)?) {
+        if (listener == null) {
+            delegate.setOnCompletionListener(null)
+        } else {
+            delegate.setOnCompletionListener { listener(this) }
+        }
+    }
+
+    override fun setOnErrorListener(listener: ((ClipMediaPlayer, Int, Int) -> Boolean)?) {
+        if (listener == null) {
+            delegate.setOnErrorListener(null)
+        } else {
+            delegate.setOnErrorListener { _, what, extra -> listener(this, what, extra) }
+        }
+    }
+
+    override fun prepare() {
+        delegate.prepare()
+    }
+
+    override fun start() {
+        delegate.start()
+    }
+
+    override fun stop() {
+        delegate.stop()
+    }
+
+    override fun release() {
+        delegate.release()
+    }
+}
+
 /**
  * Plays pre-synthesized offline audio clip sequences and pauses sequentially using
  * Android [MediaPlayer] on a dedicated background [HandlerThread], guarded by a
@@ -48,11 +136,16 @@ object NoOpVoiceClipPlayer : VoiceClipPlayer {
  */
 @Singleton
 class AndroidVoiceClipPlayer @Inject constructor() : VoiceClipPlayer {
+    internal var mediaPlayerFactory: () -> ClipMediaPlayer = { AndroidClipMediaPlayer() }
+    internal var loudnessBoostFactory: (Int) -> CueLoudnessBoost = { sessionId ->
+        AndroidCueLoudnessBoost(sessionId)
+    }
+
     private val lock = Any()
     private var handlerThread: HandlerThread? = null
     private var handler: Handler? = null
-    private var activePlayer: MediaPlayer? = null
-    private var activeEnhancer: LoudnessEnhancer? = null
+    private var activePlayer: ClipMediaPlayer? = null
+    private var activeEnhancer: CueLoudnessBoost? = null
     private var pendingPauseRunnable: Runnable? = null
     private var playGen: Long = 0L
     private var isShutdown: Boolean = false
@@ -169,22 +262,26 @@ class AndroidVoiceClipPlayer @Inject constructor() : VoiceClipPlayer {
             return
         }
 
+        var createdPlayer: ClipMediaPlayer? = null
         val player = runCatching {
-            MediaPlayer().apply {
-                setAudioAttributes(audioAttributes)
-                setDataSource(file.absolutePath)
-                setVolume(gain.normalizedVolume, gain.normalizedVolume)
-                setOnCompletionListener { mp ->
-                    releaseIfCurrent(mp, myGen)
+            mediaPlayerFactory().also { mp ->
+                createdPlayer = mp
+                mp.setAudioAttributes(audioAttributes)
+                mp.setDataSource(file.absolutePath)
+                mp.setVolume(gain.normalizedVolume, gain.normalizedVolume)
+                mp.setOnCompletionListener { completed ->
+                    releaseIfCurrent(completed, myGen)
                     playNextStep(bgHandler, steps, index + 1, myGen, utteranceId, listener, gain)
                 }
-                setOnErrorListener { mp, _, _ ->
-                    releaseIfCurrent(mp, myGen)
+                mp.setOnErrorListener { errored, _, _ ->
+                    releaseIfCurrent(errored, myGen)
                     listener.onError(utteranceId)
                     true
                 }
-                prepare()
+                mp.prepare()
             }
+        }.onFailure {
+            createdPlayer?.let { runCatching { it.release() } }
         }.getOrNull()
 
         if (player == null) {
@@ -192,12 +289,12 @@ class AndroidVoiceClipPlayer @Inject constructor() : VoiceClipPlayer {
             return
         }
 
-        var enhancer: LoudnessEnhancer? = null
+        var enhancer: CueLoudnessBoost? = null
         if (gain.loudnessBoostMb > 0) {
             val sessionId = runCatching { player.audioSessionId }.getOrDefault(0)
             if (sessionId > 0) {
                 runCatching {
-                    val created = LoudnessEnhancer(sessionId)
+                    val created = loudnessBoostFactory(sessionId)
                     enhancer = created
                     created.setTargetGain(gain.loudnessBoostMb)
                     created.enabled = true
@@ -239,7 +336,7 @@ class AndroidVoiceClipPlayer @Inject constructor() : VoiceClipPlayer {
         }
     }
 
-    private fun releaseIfCurrent(mp: MediaPlayer, myGen: Long) {
+    private fun releaseIfCurrent(mp: ClipMediaPlayer, myGen: Long) {
         val enhancerToRelease = synchronized(lock) {
             if (playGen == myGen && activePlayer === mp) {
                 activePlayer = null

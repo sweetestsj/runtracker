@@ -48,6 +48,18 @@ class CueVolumePolicyTest {
         assertEquals(0, tooLow.loudnessBoostMb)
         assertEquals(0.0, tooLow.boostDb, 0.0)
 
+        val negativeZero = CueVolumePolicy.resolve(-0.0f)
+        assertEquals(0.5f, negativeZero.normalizedVolume, 0.0f)
+        assertEquals(0, negativeZero.loudnessBoostMb)
+        assertEquals(0.0, negativeZero.boostDb, 0.0)
+        assertEquals(0.5f, CueVolumePolicy.sanitizeVolume(-0.0f), 0.0f)
+
+        val negativeOne = CueVolumePolicy.resolve(-1.0f)
+        assertEquals(0.5f, negativeOne.normalizedVolume, 0.0f)
+        assertEquals(0, negativeOne.loudnessBoostMb)
+        assertEquals(0.0, negativeOne.boostDb, 0.0)
+        assertEquals(0.5f, CueVolumePolicy.sanitizeVolume(-1.0f), 0.0f)
+
         val negative = CueVolumePolicy.resolve(-3.0f)
         assertEquals(0.5f, negative.normalizedVolume, 0.0f)
         assertEquals(0, negative.loudnessBoostMb)
