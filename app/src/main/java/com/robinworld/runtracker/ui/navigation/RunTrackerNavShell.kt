@@ -45,8 +45,6 @@ import com.robinworld.runtracker.ui.gear.ShoesRoute
 import com.robinworld.runtracker.ui.gear.ShoesScreen
 import com.robinworld.runtracker.ui.gear.ShoesScreenCallbacks
 import com.robinworld.runtracker.ui.gear.ShoesUiState
-import com.robinworld.runtracker.ui.history.HistoryRoute
-import com.robinworld.runtracker.ui.history.HistoryScreen
 import com.robinworld.runtracker.ui.history.HistoryScreenCallbacks
 import com.robinworld.runtracker.ui.history.HistoryUiState
 import com.robinworld.runtracker.ui.record.RecordRoute
@@ -163,46 +161,11 @@ fun RunTrackerNavShell(
     ) { innerPadding ->
         NavHost(
             navController = navController,
-            startDestination = TopLevelDestination.HOME.route,
+            startDestination = TopLevelDestination.TRACK.route,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            composable(TopLevelDestination.HOME.route) {
-                if (hasHilt) {
-                    DashboardRoute(
-                        onRunClick = navigateToRunDetail,
-                        onOpenTrends = { navigateToTopLevel(TopLevelDestination.TRENDS) },
-                        onOpenTrack = { navigateToTopLevel(TopLevelDestination.TRACK) },
-                    )
-                } else {
-                    DashboardScreen(
-                        uiState = DashboardUiState(
-                            settingsState = UserSettingsLoadState.Ready(UserSettings()),
-                        ),
-                        callbacks = DashboardCallbacks(
-                            onRunClick = navigateToRunDetail,
-                            onOpenTrends = { navigateToTopLevel(TopLevelDestination.TRENDS) },
-                            onOpenTrack = { navigateToTopLevel(TopLevelDestination.TRACK) },
-                        ),
-                    )
-                }
-            }
-            composable(TopLevelDestination.RUNS.route) {
-                if (hasHilt) {
-                    HistoryRoute(
-                        onRunClick = navigateToRunDetail,
-                    )
-                } else {
-                    HistoryScreen(
-                        uiState = HistoryUiState(
-                            settingsState = UserSettingsLoadState.Ready(UserSettings()),
-                        ),
-                        callbacks = HistoryScreenCallbacks(),
-                        onRunClick = navigateToRunDetail,
-                    )
-                }
-            }
             composable(TopLevelDestination.TRACK.route) {
                 if (hasHilt) {
                     RecordRoute(onOpenAudioCueSettings = navigateToAudioCueSettings)
@@ -215,7 +178,32 @@ fun RunTrackerNavShell(
                     )
                 }
             }
-            composable(TopLevelDestination.TRENDS.route) {
+            composable(TopLevelDestination.RUNS.route) {
+                if (hasHilt) {
+                    DashboardRoute(
+                        onRunClick = navigateToRunDetail,
+                        onOpenAnalytics = { navigateToTopLevel(TopLevelDestination.ANALYTICS) },
+                        onOpenTrack = { navigateToTopLevel(TopLevelDestination.TRACK) },
+                    )
+                } else {
+                    val readyDefaults = UserSettingsLoadState.Ready(UserSettings())
+                    DashboardScreen(
+                        uiState = DashboardUiState(
+                            settingsState = readyDefaults,
+                        ),
+                        callbacks = DashboardCallbacks(
+                            onRunClick = navigateToRunDetail,
+                            onOpenAnalytics = { navigateToTopLevel(TopLevelDestination.ANALYTICS) },
+                            onOpenTrack = { navigateToTopLevel(TopLevelDestination.TRACK) },
+                        ),
+                        historyUiState = HistoryUiState(
+                            settingsState = readyDefaults,
+                        ),
+                        historyCallbacks = HistoryScreenCallbacks(),
+                    )
+                }
+            }
+            composable(TopLevelDestination.ANALYTICS.route) {
                 if (hasHilt) {
                     AnalyticsRoute(
                         onRunClick = navigateToRunDetail,

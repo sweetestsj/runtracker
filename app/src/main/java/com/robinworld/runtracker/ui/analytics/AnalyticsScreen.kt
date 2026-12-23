@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -102,7 +104,7 @@ fun AnalyticsScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .testTag(TopLevelDestination.TRENDS.screenTestTag),
+            .testTag(TopLevelDestination.ANALYTICS.screenTestTag),
     ) {
         when (val settingsState = uiState.settingsState) {
             UserSettingsLoadState.Loading -> {
@@ -187,9 +189,16 @@ private fun AnalyticsContent(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text(
-            text = "Trends",
+            text = "Analytics",
             style = MaterialTheme.typography.headlineMedium,
             color = MaterialTheme.colorScheme.onBackground,
+        )
+
+        PersonalRecordsWallSection(
+            prWall = snapshot.prWall,
+            unit = unit,
+            onRunClick = callbacks.onRunClick,
+            onOpenPrHistory = callbacks.onOpenPrHistory,
         )
 
         TrainingLoadPmcCard(
@@ -201,13 +210,6 @@ private fun AnalyticsContent(
 
         WeeklyPaceZonesCard(
             buckets = snapshot.weeklyPaceZones,
-        )
-
-        PersonalRecordsWallSection(
-            prWall = snapshot.prWall,
-            unit = unit,
-            onRunClick = callbacks.onRunClick,
-            onOpenPrHistory = callbacks.onOpenPrHistory,
         )
     }
 }
@@ -486,6 +488,7 @@ private fun ChartLegendItem(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WeeklyPaceZonesCard(
     buckets: List<WeeklyPaceZoneBucket>,
@@ -601,9 +604,12 @@ private fun WeeklyPaceZonesCard(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("analytics_pace_zones_legend"),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     PaceZone.entries.forEach { zone ->
                         ChartLegendItem("Z${zone.zoneNumber} ${zone.label}", paceZoneColor(zone))

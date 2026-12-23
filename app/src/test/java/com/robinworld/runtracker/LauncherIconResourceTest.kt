@@ -45,4 +45,69 @@ class LauncherIconResourceTest {
         assertNotNull(adaptiveRound.foreground)
         assertNotNull(adaptiveRound.monochrome)
     }
+
+    @Test
+    fun `option C Voice Pace vector drawables use expected viewport and palette colors`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val res = context.resources
+
+        fun readDrawableColors(resId: Int, visited: MutableSet<Int> = mutableSetOf()): Pair<Pair<Float?, Float?>, Set<String>> {
+            val colors = mutableSetOf<String>()
+            var vw: Float? = null
+            var vh: Float? = null
+            if (!visited.add(resId)) return (vw to vh) to colors
+            res.getXml(resId).use { parser ->
+                var event = parser.eventType
+                while (event != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                    if (event == org.xmlpull.v1.XmlPullParser.START_TAG) {
+                        for (i in 0 until parser.attributeCount) {
+                            val name = parser.getAttributeName(i)
+                            when (name) {
+                                "viewportWidth" -> vw = parser.getAttributeFloatValue(i, -1f)
+                                "viewportHeight" -> vh = parser.getAttributeFloatValue(i, -1f)
+                                "fillColor", "strokeColor", "color" -> {
+                                    val nestedResId = parser.getAttributeResourceValue(i, 0)
+                                    val raw = parser.getAttributeValue(i)
+                                    when {
+                                        nestedResId != 0 -> {
+                                            val nested = readDrawableColors(nestedResId, visited).second
+                                            colors.addAll(nested)
+                                        }
+                                        raw != null && raw.startsWith("#") -> {
+                                            val normalized = raw.uppercase()
+                                            if (normalized != "#0" && normalized != "#000" && normalized != "#0000" && normalized != "#00000000") {
+                                                colors.add(normalized)
+                                            }
+                                        }
+                                        else -> {
+                                            val colorInt = parser.getAttributeIntValue(i, 0)
+                                            if (colorInt != 0) {
+                                                colors.add(String.format(java.util.Locale.ROOT, "#%08X", colorInt))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    event = parser.next()
+                }
+            }
+            return (vw to vh) to colors
+        }
+
+        val (bgViewport, bgColors) = readDrawableColors(R.drawable.ic_launcher_background)
+        assertEquals(108f to 108f, bgViewport)
+        assertTrue("Expected deep carbon #FF0B1220 in background, got $bgColors", "#FF0B1220" in bgColors)
+
+        val (fgViewport, fgColors) = readDrawableColors(R.drawable.ic_launcher_foreground)
+        assertEquals(108f to 108f, fgViewport)
+        assertTrue("Expected white #FFF8FAFC shoe in foreground, got $fgColors", "#FFF8FAFC" in fgColors)
+        assertTrue("Expected mint-cyan #FF2DD4BF soundwave in foreground, got $fgColors", "#FF2DD4BF" in fgColors)
+        assertTrue("Expected teal #FF14B8A6 outer bars in foreground, got $fgColors", "#FF14B8A6" in fgColors)
+
+        val (monoViewport, monoColors) = readDrawableColors(R.drawable.ic_launcher_monochrome)
+        assertEquals(108f to 108f, monoViewport)
+        assertEquals(setOf("#FFFFFFFF"), monoColors)
+    }
 }

@@ -170,81 +170,13 @@ private fun HistoryContent(
             }
         }
 
-        OutlinedTextField(
-            value = criteria.searchQuery,
-            onValueChange = callbacks.onSearchQueryChanged,
-            placeholder = { Text("Search title or notes") },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = null,
-                )
-            },
-            trailingIcon = {
-                if (criteria.searchQuery.isNotEmpty()) {
-                    IconButton(
-                        onClick = { callbacks.onSearchQueryChanged("") },
-                        modifier = Modifier.testTag("history_search_clear_btn"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Clear,
-                            contentDescription = "Clear search",
-                        )
-                    }
-                }
-            },
-            singleLine = true,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-                .testTag("history_search_input"),
+        HistoryFilterControls(
+            criteria = criteria,
+            availableShoes = uiState.availableShoes,
+            callbacks = callbacks,
+            horizontalPadding = 16.dp,
+            showClearButton = false,
         )
-
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("history_filter_row"),
-        ) {
-            item(key = "filter_pr") {
-                FilterChip(
-                    selected = criteria.onlyWithPrs,
-                    onClick = callbacks.onOnlyWithPrsToggled,
-                    label = { Text("PRs") },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Rounded.EmojiEvents,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    },
-                    modifier = Modifier.testTag("history_filter_pr"),
-                )
-            }
-            items(RunType.entries, key = { "type_${it.name}" }) { type ->
-                FilterChip(
-                    selected = criteria.runType == type,
-                    onClick = { callbacks.onRunTypeFilterToggled(type) },
-                    label = { Text(UnitFormatter.formatRunTypeLabel(type)) },
-                    modifier = Modifier.testTag("history_filter_type_${type.name}"),
-                )
-            }
-            items(uiState.availableShoes, key = { "shoe_${it.id}" }) { shoe ->
-                FilterChip(
-                    selected = criteria.shoeId == shoe.id,
-                    onClick = { callbacks.onShoeFilterToggled(shoe.id) },
-                    label = {
-                        Text(
-                            text = if (shoe.isRetired) "${shoe.name} (Retired)" else shoe.name,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    modifier = Modifier.testTag("history_filter_shoe_${shoe.id}"),
-                )
-            }
-        }
 
         Spacer(modifier = Modifier.height(8.dp))
 
@@ -294,9 +226,117 @@ private fun HistoryContent(
     }
 }
 
+@Composable
+internal fun HistoryFilterControls(
+    criteria: com.robinworld.runtracker.domain.metrics.RunFilterCriteria,
+    availableShoes: List<com.robinworld.runtracker.data.db.ShoeEntity>,
+    callbacks: HistoryScreenCallbacks,
+    modifier: Modifier = Modifier,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 0.dp,
+    showClearButton: Boolean = true,
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        OutlinedTextField(
+            value = criteria.searchQuery,
+            onValueChange = callbacks.onSearchQueryChanged,
+            placeholder = { Text("Search title or notes") },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = null,
+                )
+            },
+            trailingIcon = {
+                if (criteria.searchQuery.isNotEmpty()) {
+                    IconButton(
+                        onClick = { callbacks.onSearchQueryChanged("") },
+                        modifier = Modifier.testTag("history_search_clear_btn"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Clear,
+                            contentDescription = "Clear search",
+                        )
+                    }
+                }
+            },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = horizontalPadding)
+                .padding(top = if (horizontalPadding > 0.dp) 8.dp else 0.dp)
+                .testTag("history_search_input"),
+        )
+
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = horizontalPadding),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("history_filter_row"),
+        ) {
+            item(key = "filter_pr") {
+                FilterChip(
+                    selected = criteria.onlyWithPrs,
+                    onClick = callbacks.onOnlyWithPrsToggled,
+                    label = { Text("PRs") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.EmojiEvents,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    modifier = Modifier.testTag("history_filter_pr"),
+                )
+            }
+            items(RunType.entries, key = { "type_${it.name}" }) { type ->
+                FilterChip(
+                    selected = criteria.runType == type,
+                    onClick = { callbacks.onRunTypeFilterToggled(type) },
+                    label = { Text(UnitFormatter.formatRunTypeLabel(type)) },
+                    modifier = Modifier.testTag("history_filter_type_${type.name}"),
+                )
+            }
+            items(availableShoes, key = { "shoe_${it.id}" }) { shoe ->
+                FilterChip(
+                    selected = criteria.shoeId == shoe.id,
+                    onClick = { callbacks.onShoeFilterToggled(shoe.id) },
+                    label = {
+                        Text(
+                            text = if (shoe.isRetired) "${shoe.name} (Retired)" else shoe.name,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    modifier = Modifier.testTag("history_filter_shoe_${shoe.id}"),
+                )
+            }
+        }
+
+        if (showClearButton && criteria.hasActiveFilters) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = horizontalPadding),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(
+                    onClick = callbacks.onClearFilters,
+                    modifier = Modifier.testTag("history_clear_filters_btn"),
+                ) {
+                    Text("Clear filters")
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HistoryRunCard(
+internal fun HistoryRunCard(
     run: HistoryRunCardUiModel,
     unit: DistanceUnit,
     onClick: () -> Unit,
