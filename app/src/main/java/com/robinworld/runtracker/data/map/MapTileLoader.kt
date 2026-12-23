@@ -12,7 +12,6 @@ import java.io.File
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -37,7 +36,7 @@ val LocalMapTileLoader = staticCompositionLocalOf<MapTileLoader> { NoOpMapTileLo
 /**
  * Two-tier (in-memory LRU + atomic disk cache) async HTTP map tile loader.
  *
- * Stores cached PNG tiles at `<cacheDir>/map_tiles/<style>/<z>_<x>_<y>.png`, deduplicates
+ * Stores cached PNG tiles at `<cacheDir>/map_tiles/osm_v2/<z>_<x>_<y>.png`, deduplicates
  * concurrent in-flight requests per [MapTileKey], enforces timeouts and response-size caps,
  * tries primary then fallback URLs, and fails closed to `null` on any error.
  */
@@ -102,8 +101,8 @@ class HttpMapTileLoader(
     }
 
     private fun tileFile(key: MapTileKey): File {
-        val styleDir = File(tilesRootDir, key.style.name.lowercase(Locale.ROOT))
-        return File(styleDir, "${key.zoom}_${key.x}_${key.y}.png")
+        val tileDir = File(tilesRootDir, OSM_CACHE_SUBDIR)
+        return File(tileDir, "${key.zoom}_${key.x}_${key.y}.png")
     }
 
     private fun loadFromDisk(key: MapTileKey): ImageBitmap? {
@@ -287,6 +286,7 @@ class HttpMapTileLoader(
     companion object {
         const val USER_AGENT: String = "RunTracker/1.0 (Android; com.robinworld.runtracker)"
         const val TILES_DIR_NAME: String = "map_tiles"
+        const val OSM_CACHE_SUBDIR: String = "osm_v2"
         const val DEFAULT_TIMEOUT_MS: Int = 5_000
         const val DEFAULT_MAX_TILE_BYTES: Int = 512 * 1024
         const val DEFAULT_MAX_MEMORY_TILES: Int = 64

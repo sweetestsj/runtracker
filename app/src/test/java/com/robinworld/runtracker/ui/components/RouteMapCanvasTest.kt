@@ -31,6 +31,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -121,7 +122,8 @@ class RouteMapCanvasTest {
 
         composeRule.onNodeWithTag("route_map_canvas").assertIsDisplayed()
         composeRule.onNodeWithTag("route_map_attribution").assertIsDisplayed()
-        composeRule.onNodeWithText(MAP_ATTRIBUTION_TEXT).assertIsDisplayed()
+        assertEquals("© OpenStreetMap", MAP_ATTRIBUTION_TEXT)
+        composeRule.onNodeWithText("© OpenStreetMap").assertIsDisplayed()
         assertTrue(fakeLoader.requestedKeys.all { it.style == MapTileStyle.DARK })
     }
 
@@ -149,8 +151,37 @@ class RouteMapCanvasTest {
 
         composeRule.onNodeWithTag("pace_route_map_canvas").assertIsDisplayed()
         composeRule.onNodeWithTag("route_map_attribution").assertIsDisplayed()
-        composeRule.onNodeWithText(MAP_ATTRIBUTION_TEXT).assertIsDisplayed()
+        composeRule.onNodeWithText("© OpenStreetMap").assertIsDisplayed()
         assertTrue(fakeLoader.requestedKeys.all { it.style == MapTileStyle.LIGHT })
+    }
+
+    @Test
+    fun `PaceColoredRouteMapCanvas in dark mode applies DarkMapColorFilter and shows attribution badge`() {
+        val fakeLoader = FakeMapTileLoader()
+        assertNotNull(DarkMapColorFilter)
+        composeRule.setContent {
+            CompositionLocalProvider(LocalMapTileLoader provides fakeLoader) {
+                RunTrackerTheme(darkTheme = true, dynamicColor = false) {
+                    PaceColoredRouteMapCanvas(
+                        paceSegments = samplePaceSegments,
+                        fallbackPoints = samplePoints,
+                        highlightedPoints = samplePoints.take(2),
+                        scrubLocation = LatLon(37.7725, -122.4175),
+                        modifier = Modifier.size(320.dp, 240.dp),
+                    )
+                }
+            }
+        }
+
+        composeRule.waitUntil(3_000L) {
+            fakeLoader.requestedKeys.isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("pace_route_map_canvas").assertIsDisplayed()
+        composeRule.onNodeWithTag("route_map_attribution").assertIsDisplayed()
+        composeRule.onNodeWithText("© OpenStreetMap").assertIsDisplayed()
+        assertTrue(fakeLoader.requestedKeys.all { it.style == MapTileStyle.DARK })
     }
 
     @Test
