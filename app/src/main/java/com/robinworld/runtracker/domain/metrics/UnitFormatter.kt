@@ -16,11 +16,11 @@ object UnitFormatter {
     private const val MAX_FORMATTABLE_EPOCH_MS = 4_102_444_800_000L // 2100-01-01T00:00:00Z
 
     private val dateTimeFormatter: DateTimeFormatter =
-        DateTimeFormatter.ofPattern("MMM d, yyyy • h:mm a", Locale.ROOT)
+        DateTimeFormatter.ofPattern("MMM d, yyyy • h:mm a", Locale.US)
     private val dateFormatter: DateTimeFormatter =
-        DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.ROOT)
+        DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
     private val timeFormatter: DateTimeFormatter =
-        DateTimeFormatter.ofPattern("h:mm a", Locale.ROOT)
+        DateTimeFormatter.ofPattern("h:mm a", Locale.US)
 
     fun unitLabel(unit: DistanceUnit): String = RunFormatters.unitLabel(unit)
 

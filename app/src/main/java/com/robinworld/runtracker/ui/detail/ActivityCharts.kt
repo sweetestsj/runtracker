@@ -350,7 +350,9 @@ fun SplitsTableCard(
     modifier: Modifier = Modifier,
     splits500m: List<IntervalSplit> = emptyList(),
 ) {
-    var show500m by rememberSaveable { mutableStateOf(false) }
+    var show500m by rememberSaveable(splits500m.isNotEmpty()) {
+        mutableStateOf(splits500m.isNotEmpty())
+    }
 
     Card(
         colors = CardDefaults.cardColors(

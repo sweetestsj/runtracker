@@ -96,11 +96,11 @@ object DashboardAnalytics {
     private const val MAX_ZONE_OFFSET_SEC = 64_800 // +18h
 
     private val weekLabelMediumFormatter: DateTimeFormatter =
-        DateTimeFormatter.ofPattern("MMM d", Locale.ROOT)
+        DateTimeFormatter.ofPattern("MMM d", Locale.US)
     private val weekLabelCompactFormatter: DateTimeFormatter =
         DateTimeFormatter.ofPattern("M/d", Locale.ROOT)
     private val monthLabelFormatter: DateTimeFormatter =
-        DateTimeFormatter.ofPattern("MMM", Locale.ROOT)
+        DateTimeFormatter.ofPattern("MMM", Locale.US)
 
     private data class DayAggregate(
         var distanceMeters: Double = 0.0,
