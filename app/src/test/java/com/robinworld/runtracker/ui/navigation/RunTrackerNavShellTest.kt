@@ -1,11 +1,13 @@
 package com.robinworld.runtracker.ui.navigation
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.navigation.compose.rememberNavController
+import com.robinworld.runtracker.BuildConfig
 import com.robinworld.runtracker.ui.theme.RunTrackerTheme
 import org.junit.Rule
 import org.junit.Test
@@ -75,6 +77,12 @@ class RunTrackerNavShellTest {
         composeRule.onNodeWithTag(TopLevelDestination.MORE.tabTestTag).assertDoesNotExist()
         composeRule.onNodeWithTag("data_backup_back_btn").performClick()
         composeRule.onNodeWithTag(TopLevelDestination.MORE.screenTestTag).assertIsDisplayed()
+
+        // More screen footer exposes app version and BuildConfig.BUILD_SHA
+        composeRule.onNodeWithTag("more_build_version_footer")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertTextContains("RunTracker v${BuildConfig.VERSION_NAME} (${BuildConfig.BUILD_SHA})")
     }
 
     @Test

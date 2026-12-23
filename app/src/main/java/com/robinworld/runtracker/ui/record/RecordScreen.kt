@@ -62,6 +62,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -409,7 +410,13 @@ private fun PreRunView(
         ) {
             AssistChip(
                 onClick = onOpenQuickCuePicker,
-                label = { Text(RunFormatters.formatCueSummary(settings)) },
+                label = {
+                    Text(
+                        text = RunFormatters.formatCueSummary(settings),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 leadingIcon = {
                     Icon(
                         imageVector = if (settings.audioCuesEnabled && settings.cueTriggerMode != CueTriggerMode.OFF) {

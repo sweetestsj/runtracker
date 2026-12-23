@@ -3,6 +3,7 @@ package com.robinworld.runtracker.domain.export
 import com.robinworld.runtracker.data.db.PersonalRecordDistance
 import com.robinworld.runtracker.data.db.RunStatus
 import com.robinworld.runtracker.data.db.RunType
+import com.robinworld.runtracker.data.prefs.CueMusicBehavior
 import com.robinworld.runtracker.data.prefs.CueTriggerMode
 import com.robinworld.runtracker.data.prefs.DistanceUnit
 import com.robinworld.runtracker.data.prefs.UserSettings
@@ -370,6 +371,8 @@ object BackupCodec {
             UserSettingsMapper.KEY_CUE_VOICE_TONE to JsonValue.Str(settings.cueVoiceTone.name),
             UserSettingsMapper.KEY_CUE_WARMUP_RAMP_ENABLED to JsonValue.Bool(settings.cueWarmupRampEnabled),
             UserSettingsMapper.KEY_CUE_VOICE_PACK_ID to PureJson.strOrNull(settings.cueVoicePackId),
+            UserSettingsMapper.KEY_CUE_VOLUME to PureJson.numFloat(settings.cueVolume),
+            UserSettingsMapper.KEY_CUE_MUSIC_BEHAVIOR to JsonValue.Str(settings.cueMusicBehavior.name),
         ),
     )
 
@@ -664,6 +667,10 @@ object BackupCodec {
                     val str = value.asOptionalStringOrNull() ?: if (value != JsonValue.Null) return null else null
                     rawMap[key] = VoiceTone.fromStorage(str).name
                 }
+                UserSettingsMapper.KEY_CUE_MUSIC_BEHAVIOR -> {
+                    val str = value.asOptionalStringOrNull() ?: if (value != JsonValue.Null) return null else null
+                    rawMap[key] = CueMusicBehavior.fromStorage(str).name
+                }
                 UserSettingsMapper.KEY_CUE_VOICE_PACK_ID -> {
                     if (value != JsonValue.Null) {
                         val str = value.asStringOrNull() ?: return null
@@ -680,6 +687,7 @@ object BackupCodec {
                 }
                 UserSettingsMapper.KEY_AUTO_PAUSE_SPEED_THRESHOLD_MPS,
                 UserSettingsMapper.KEY_CUE_SPEECH_RATE,
+                UserSettingsMapper.KEY_CUE_VOLUME,
                 -> {
                     if (value != JsonValue.Null) {
                         val f = value.asFloatOrNull() ?: return null

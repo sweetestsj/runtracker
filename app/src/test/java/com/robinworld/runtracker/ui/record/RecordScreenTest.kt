@@ -524,4 +524,44 @@ class RecordScreenTest {
         composeRule.onNodeWithTag("quick_cue_apply_btn").performClick()
         assertEquals(Triple(CueTriggerMode.TIME, null, 90), applied)
     }
+
+    @Test
+    fun `audio cue summary chip shows 0_1 to 0_5k ramp badge when ramp is active in DISTANCE mode`() {
+        var currentSettings by mutableStateOf(
+            UserSettings(
+                audioCuesEnabled = true,
+                cueTriggerMode = CueTriggerMode.DISTANCE,
+                cueDistanceIntervalMeters = 500,
+                cueWarmupRampEnabled = true,
+            ),
+        )
+
+        composeRule.setContent {
+            RunTrackerTheme(dynamicColor = false) {
+                RecordScreen(
+                    uiState = RecordUiState(
+                        live = LiveRunUiState(
+                            sessionState = RunSessionState.IDLE,
+                            settings = currentSettings,
+                        ),
+                    ),
+                    callbacks = RecordScreenCallbacks(),
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("audio_cue_summary_chip").assertTextContains("0.1–0.5k ramp · every 500m")
+
+        currentSettings = currentSettings.copy(cueWarmupRampEnabled = false)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("audio_cue_summary_chip").assertTextContains("Audio: Every 500 m")
+
+        currentSettings = currentSettings.copy(cueWarmupRampEnabled = true, cueDistanceIntervalMeters = 100)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("audio_cue_summary_chip").assertTextContains("Audio: Every 100 m")
+
+        currentSettings = currentSettings.copy(cueTriggerMode = CueTriggerMode.TIME, cueTimeIntervalSeconds = 120)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("audio_cue_summary_chip").assertTextContains("Audio: Every 120 s")
+    }
 }

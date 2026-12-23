@@ -33,6 +33,8 @@ class UserSettingsMapperTest {
         assertEquals(VoiceTone.NEUTRAL, settings.cueVoiceTone)
         assertTrue(settings.cueWarmupRampEnabled)
         assertEquals(null, settings.cueVoicePackId)
+        assertEquals(1.5f, settings.cueVolume, 0.0f)
+        assertEquals(CueMusicBehavior.PAUSE_MUSIC, settings.cueMusicBehavior)
     }
 
     @Test
@@ -65,6 +67,8 @@ class UserSettingsMapperTest {
             UserSettingsMapper.KEY_CUE_VOICE_TONE to "DEEP_COACH",
             UserSettingsMapper.KEY_CUE_WARMUP_RAMP_ENABLED to false,
             UserSettingsMapper.KEY_CUE_VOICE_PACK_ID to "alex-coach",
+            UserSettingsMapper.KEY_CUE_VOLUME to 1.8f,
+            UserSettingsMapper.KEY_CUE_MUSIC_BEHAVIOR to "MIX",
         )
 
         val mapped = UserSettingsMapper.fromMap(raw)
@@ -91,6 +95,8 @@ class UserSettingsMapperTest {
         assertEquals(VoiceTone.DEEP_COACH, mapped.cueVoiceTone)
         assertFalse(mapped.cueWarmupRampEnabled)
         assertEquals("alex-coach", mapped.cueVoicePackId)
+        assertEquals(1.8f, mapped.cueVolume, 0.0f)
+        assertEquals(CueMusicBehavior.MIX, mapped.cueMusicBehavior)
     }
 
     @Test
@@ -119,6 +125,13 @@ class UserSettingsMapperTest {
         assertEquals(VoiceTone.NEUTRAL, VoiceTone.fromStorage("HYPE"))
         assertEquals(VoiceTone.NEUTRAL, VoiceTone.fromStorage("   "))
         assertEquals(VoiceTone.NEUTRAL, VoiceTone.fromStorage(null))
+
+        assertEquals(CueMusicBehavior.PAUSE_MUSIC, CueMusicBehavior.fromStorage(" pause_music "))
+        assertEquals(CueMusicBehavior.DUCK_MUSIC, CueMusicBehavior.fromStorage("Duck_Music"))
+        assertEquals(CueMusicBehavior.MIX, CueMusicBehavior.fromStorage("mix"))
+        assertEquals(CueMusicBehavior.PAUSE_MUSIC, CueMusicBehavior.fromStorage("MUTE"))
+        assertEquals(CueMusicBehavior.PAUSE_MUSIC, CueMusicBehavior.fromStorage("   "))
+        assertEquals(CueMusicBehavior.PAUSE_MUSIC, CueMusicBehavior.fromStorage(null))
     }
 
     @Test
@@ -128,6 +141,7 @@ class UserSettingsMapperTest {
             UserSettingsMapper.KEY_AUTO_PAUSE_SPEED_THRESHOLD_MPS to Float.POSITIVE_INFINITY,
             UserSettingsMapper.KEY_WEEKLY_DISTANCE_GOAL_METERS to Double.NEGATIVE_INFINITY,
             UserSettingsMapper.KEY_CUE_SPEECH_RATE to Float.NaN,
+            UserSettingsMapper.KEY_CUE_VOLUME to Float.NaN,
             UserSettingsMapper.KEY_CUE_DISTANCE_INTERVAL_METERS to 0,
             UserSettingsMapper.KEY_CUE_TIME_INTERVAL_SECONDS to -42,
         )
@@ -136,6 +150,7 @@ class UserSettingsMapperTest {
         assertEquals(0.8f, nonFiniteResult.autoPauseSpeedThresholdMps, 0.0f)
         assertEquals(30_000.0, nonFiniteResult.weeklyDistanceGoalMeters, 0.0)
         assertEquals(1.0f, nonFiniteResult.cueSpeechRate, 0.0f)
+        assertEquals(1.5f, nonFiniteResult.cueVolume, 0.0f)
         assertEquals(1, nonFiniteResult.cueDistanceIntervalMeters)
         assertEquals(1, nonFiniteResult.cueTimeIntervalSeconds)
 
@@ -144,6 +159,7 @@ class UserSettingsMapperTest {
             UserSettingsMapper.KEY_AUTO_PAUSE_SPEED_THRESHOLD_MPS to -1.5f,
             UserSettingsMapper.KEY_WEEKLY_DISTANCE_GOAL_METERS to -500.0,
             UserSettingsMapper.KEY_CUE_SPEECH_RATE to 0.25f,
+            UserSettingsMapper.KEY_CUE_VOLUME to 0.1f,
             UserSettingsMapper.KEY_CUE_DISTANCE_INTERVAL_METERS to Int.MIN_VALUE,
             UserSettingsMapper.KEY_CUE_TIME_INTERVAL_SECONDS to Int.MIN_VALUE,
         )
@@ -152,13 +168,20 @@ class UserSettingsMapperTest {
         assertEquals(0.0f, outOfRangeResult.autoPauseSpeedThresholdMps, 0.0f)
         assertEquals(0.0, outOfRangeResult.weeklyDistanceGoalMeters, 0.0)
         assertEquals(0.75f, outOfRangeResult.cueSpeechRate, 0.0f)
+        assertEquals(0.5f, outOfRangeResult.cueVolume, 0.0f)
         assertEquals(1, outOfRangeResult.cueDistanceIntervalMeters)
         assertEquals(1, outOfRangeResult.cueTimeIntervalSeconds)
 
         val highSpeechRate = UserSettingsMapper.fromMap(
-            mapOf(UserSettingsMapper.KEY_CUE_SPEECH_RATE to 2.5f),
+            mapOf(
+                UserSettingsMapper.KEY_CUE_SPEECH_RATE to 2.5f,
+                UserSettingsMapper.KEY_CUE_VOLUME to 3.5f,
+            ),
         )
         assertEquals(1.5f, highSpeechRate.cueSpeechRate, 0.0f)
+        assertEquals(2.0f, highSpeechRate.cueVolume, 0.0f)
+        assertEquals(1.5f, UserSettingsMapper.sanitizeCueVolume(Float.POSITIVE_INFINITY), 0.0f)
+        assertEquals(1.5f, UserSettingsMapper.sanitizeCueVolume(Float.NEGATIVE_INFINITY), 0.0f)
     }
 
     @Test
@@ -179,6 +202,8 @@ class UserSettingsMapperTest {
             UserSettingsMapper.KEY_CUE_VOICE_TONE to false,
             UserSettingsMapper.KEY_CUE_WARMUP_RAMP_ENABLED to "yes",
             UserSettingsMapper.KEY_CUE_VOICE_PACK_ID to "../escape",
+            UserSettingsMapper.KEY_CUE_VOLUME to "loud",
+            UserSettingsMapper.KEY_CUE_MUSIC_BEHAVIOR to 77,
         )
 
         val result = UserSettingsMapper.fromMap(corruptedTypes)
@@ -207,6 +232,7 @@ class UserSettingsMapperTest {
             cueDistanceIntervalMeters = 0,
             cueTimeIntervalSeconds = -5,
             cueSpeechRate = 3.0f,
+            cueVolume = 4.0f,
         )
         val sanitized = UserSettingsMapper.sanitize(invalid)
         assertEquals(300.0, sanitized.thresholdPaceSecPerKm, 0.0)
@@ -215,6 +241,7 @@ class UserSettingsMapperTest {
         assertEquals(1, sanitized.cueDistanceIntervalMeters)
         assertEquals(1, sanitized.cueTimeIntervalSeconds)
         assertEquals(1.5f, sanitized.cueSpeechRate, 0.0f)
+        assertEquals(2.0f, sanitized.cueVolume, 0.0f)
     }
 
     @Test
@@ -263,6 +290,9 @@ class UserSettingsMapperTest {
             assertEquals(CueTriggerMode.TIME, CueTriggerMode.fromStorage("time"))
             assertEquals(VoiceGender.MALE, VoiceGender.fromStorage("male"))
             assertEquals(VoiceTone.CRISP, VoiceTone.fromStorage("crisp"))
+            assertEquals(CueMusicBehavior.MIX, CueMusicBehavior.fromStorage("mix"))
+            assertEquals(CueMusicBehavior.DUCK_MUSIC, CueMusicBehavior.fromStorage("duck_music"))
+            assertEquals(CueMusicBehavior.PAUSE_MUSIC, CueMusicBehavior.fromStorage("pause_music"))
         } finally {
             java.util.Locale.setDefault(previousLocale)
         }

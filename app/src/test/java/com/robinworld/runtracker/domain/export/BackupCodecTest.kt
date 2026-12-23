@@ -3,6 +3,7 @@ package com.robinworld.runtracker.domain.export
 import com.robinworld.runtracker.data.db.PersonalRecordDistance
 import com.robinworld.runtracker.data.db.RunStatus
 import com.robinworld.runtracker.data.db.RunType
+import com.robinworld.runtracker.data.prefs.CueMusicBehavior
 import com.robinworld.runtracker.data.prefs.CueTriggerMode
 import com.robinworld.runtracker.data.prefs.DistanceUnit
 import com.robinworld.runtracker.data.prefs.UserSettings
@@ -140,6 +141,8 @@ class BackupCodecTest {
             cueVoiceTone = VoiceTone.CRISP,
             cueWarmupRampEnabled = false,
             cueVoicePackId = "alex-coach",
+            cueVolume = 1.8f,
+            cueMusicBehavior = CueMusicBehavior.DUCK_MUSIC,
         ),
     )
 
@@ -300,6 +303,8 @@ class BackupCodecTest {
                 "cue_trigger_mode": "TELEPATHY",
                 "cue_voice_gender": "CYBORG",
                 "cue_voice_tone": "MONOTONE",
+                "cue_music_behavior": "SILENCE_ALL",
+                "cue_volume": 9.0,
                 "threshold_pace_sec_per_km": -50.0,
                 "cue_speech_rate": 5.0
               }
@@ -332,6 +337,8 @@ class BackupCodecTest {
         assertEquals(CueTriggerMode.DISTANCE, payload.userSettings.cueTriggerMode)
         assertEquals(VoiceGender.DEFAULT, payload.userSettings.cueVoiceGender)
         assertEquals(VoiceTone.NEUTRAL, payload.userSettings.cueVoiceTone)
+        assertEquals(CueMusicBehavior.PAUSE_MUSIC, payload.userSettings.cueMusicBehavior)
+        assertEquals(2.0f, payload.userSettings.cueVolume, 0.001f)
         assertEquals(UserSettings.DEFAULT_THRESHOLD_PACE_SEC_PER_KM, payload.userSettings.thresholdPaceSecPerKm, 0.01)
         assertEquals(1.5f, payload.userSettings.cueSpeechRate, 0.001f)
     }
@@ -563,14 +570,16 @@ class BackupCodecTest {
         assertEquals(0.0, oorRun.weatherWindDirectionDeg!!, 0.0)
         assertEquals(null, oorRun.weatherCode)
 
-        // Legacy v1 userSettings without voice gender/tone, warmup ramp, or voice pack keys decode cleanly to defaults
+        // Legacy v1 userSettings without voice gender/tone, warmup ramp, voice pack, volume, or music behavior keys decode cleanly to defaults
         val legacySettings = (legacyDecoded as BackupParseResult.Success).payload.userSettings
         assertEquals(VoiceGender.DEFAULT, legacySettings.cueVoiceGender)
         assertEquals(VoiceTone.NEUTRAL, legacySettings.cueVoiceTone)
         assertTrue(legacySettings.cueWarmupRampEnabled)
         assertEquals(null, legacySettings.cueVoicePackId)
+        assertEquals(1.5f, legacySettings.cueVolume, 0.0f)
+        assertEquals(CueMusicBehavior.PAUSE_MUSIC, legacySettings.cueMusicBehavior)
 
-        // Wrong type on cue_voice_gender / cue_voice_tone / cue_warmup_ramp_enabled / cue_voice_pack_id fails closed
+        // Wrong type on new userSettings keys fails closed
         val badGenderType = legacyJson.replace(""""userSettings": {}""", """"userSettings": {"cue_voice_gender": 123}""")
         assertTrue(BackupCodec.decode(badGenderType) is BackupParseResult.Error)
         val badToneType = legacyJson.replace(""""userSettings": {}""", """"userSettings": {"cue_voice_tone": true}""")
@@ -579,5 +588,11 @@ class BackupCodecTest {
         assertTrue(BackupCodec.decode(badRampType) is BackupParseResult.Error)
         val badPackType = legacyJson.replace(""""userSettings": {}""", """"userSettings": {"cue_voice_pack_id": 42}""")
         assertTrue(BackupCodec.decode(badPackType) is BackupParseResult.Error)
+        val badVolumeType = legacyJson.replace(""""userSettings": {}""", """"userSettings": {"cue_volume": "loud"}""")
+        assertTrue(BackupCodec.decode(badVolumeType) is BackupParseResult.Error)
+        val badVolumeOverflow = legacyJson.replace(""""userSettings": {}""", """"userSettings": {"cue_volume": 1e309}""")
+        assertTrue(BackupCodec.decode(badVolumeOverflow) is BackupParseResult.Error)
+        val badMusicBehaviorType = legacyJson.replace(""""userSettings": {}""", """"userSettings": {"cue_music_behavior": 42}""")
+        assertTrue(BackupCodec.decode(badMusicBehaviorType) is BackupParseResult.Error)
     }
 }

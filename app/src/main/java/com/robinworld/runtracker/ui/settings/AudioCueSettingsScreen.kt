@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.robinworld.runtracker.data.audio.InstalledVoicePack
+import com.robinworld.runtracker.data.prefs.CueMusicBehavior
 import com.robinworld.runtracker.data.prefs.CueTriggerMode
 import com.robinworld.runtracker.data.prefs.UserSettings
 import com.robinworld.runtracker.data.prefs.UserSettingsLoadState
@@ -66,8 +67,11 @@ import com.robinworld.runtracker.data.prefs.UserSettingsMapper
 import com.robinworld.runtracker.data.prefs.VoiceGender
 import com.robinworld.runtracker.data.prefs.VoiceTone
 import com.robinworld.runtracker.domain.audio.CuePhraseFormatter
+import com.robinworld.runtracker.domain.audio.CueVolumePolicy
 import com.robinworld.runtracker.service.VoiceCueSpeaker
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 data class AudioCueSettingsCallbacks(
     val onAudioCuesEnabledChanged: (Boolean) -> Unit = {},
@@ -84,6 +88,8 @@ data class AudioCueSettingsCallbacks(
     val onSpeakElevationGainChanged: (Boolean) -> Unit = {},
     val onSpeakRunEventsChanged: (Boolean) -> Unit = {},
     val onSpeechRateChanged: (Float) -> Unit = {},
+    val onCueVolumeChanged: (Float) -> Unit = {},
+    val onMusicBehaviorSelected: (CueMusicBehavior) -> Unit = {},
     val onVoiceGenderSelected: (VoiceGender) -> Unit = {},
     val onVoiceToneSelected: (VoiceTone) -> Unit = {},
     val onWarmupRampEnabledChanged: (Boolean) -> Unit = {},
@@ -127,6 +133,8 @@ fun AudioCueSettingsRoute(
             onSpeakElevationGainChanged = viewModel::setCueSpeakElevationGain,
             onSpeakRunEventsChanged = viewModel::setCueSpeakRunEvents,
             onSpeechRateChanged = viewModel::setCueSpeechRate,
+            onCueVolumeChanged = viewModel::setCueVolume,
+            onMusicBehaviorSelected = viewModel::setCueMusicBehavior,
             onVoiceGenderSelected = viewModel::setCueVoiceGender,
             onVoiceToneSelected = viewModel::setCueVoiceTone,
             onWarmupRampEnabledChanged = viewModel::setCueWarmupRampEnabled,
@@ -566,6 +574,77 @@ private fun AudioCueSettingsContent(
             modifier = Modifier.testTag("cue_speech_rate_slider"),
         )
 
+        // Cue Volume & Boost + Music Behavior card
+        Card(
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("cue_volume_music_card"),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Cue Volume & Boost",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = formatCueVolumeLabel(settings.cueVolume),
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.testTag("cue_volume_value"),
+                    )
+                }
+                Slider(
+                    value = settings.cueVolume,
+                    onValueChange = { raw ->
+                        val snapped = ((raw * 10f).roundToInt() / 10f)
+                            .coerceIn(UserSettingsMapper.MIN_CUE_VOLUME, UserSettingsMapper.MAX_CUE_VOLUME)
+                        callbacks.onCueVolumeChanged(snapped)
+                    },
+                    valueRange = UserSettingsMapper.MIN_CUE_VOLUME..UserSettingsMapper.MAX_CUE_VOLUME,
+                    steps = 14,
+                    enabled = settings.audioCuesEnabled,
+                    modifier = Modifier.testTag("cue_volume_slider"),
+                )
+
+                Text(
+                    text = "While Music Is Playing",
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CueMusicBehavior.entries.forEach { behavior ->
+                        FilterChip(
+                            selected = settings.cueMusicBehavior == behavior,
+                            onClick = { callbacks.onMusicBehaviorSelected(behavior) },
+                            enabled = settings.audioCuesEnabled,
+                            label = { Text(behavior.displayLabel()) },
+                            modifier = Modifier.testTag("cue_music_behavior_${behavior.name.lowercase(Locale.ROOT)}"),
+                        )
+                    }
+                }
+                Text(
+                    text = settings.cueMusicBehavior.helperSubtitle(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("cue_music_behavior_subtitle"),
+                )
+            }
+        }
+
         // Live Spoken Phrase Preview card
         val previewSegments = CuePhraseFormatter.formatSegments(
             announcement = VoiceCueSpeaker.sampleCueAnnouncement(settings),
@@ -820,6 +899,34 @@ private fun VoiceTone.helperSubtitle(): String = when (this) {
     VoiceTone.CALM -> "Softer, relaxed pitch and unhurried delivery."
     VoiceTone.DEEP_COACH -> "Lower, steady pitch with measured cadence."
     VoiceTone.CRISP -> "Higher, clear articulation for noisy streets."
+}
+
+private fun CueMusicBehavior.displayLabel(): String = when (this) {
+    CueMusicBehavior.PAUSE_MUSIC -> "Pause Music"
+    CueMusicBehavior.DUCK_MUSIC -> "Duck Music"
+    CueMusicBehavior.MIX -> "Mix"
+}
+
+private fun CueMusicBehavior.helperSubtitle(): String = when (this) {
+    CueMusicBehavior.PAUSE_MUSIC -> "Pauses music or podcasts during cues, then resumes automatically."
+    CueMusicBehavior.DUCK_MUSIC -> "Temporarily lowers music volume while cues play."
+    CueMusicBehavior.MIX -> "Plays cues over music without requesting audio focus."
+}
+
+internal fun formatCueVolumeLabel(cueVolume: Float): String {
+    val clean = CueVolumePolicy.sanitizeVolume(cueVolume)
+    val pct = (clean * 100f).roundToInt()
+    val gain = CueVolumePolicy.resolve(clean)
+    return if (gain.loudnessBoostMb > 0) {
+        val roundedDb = gain.boostDb.roundToInt()
+        if (abs(gain.boostDb - roundedDb) < 0.05) {
+            String.format(Locale.ROOT, "%d%% (+%d dB boost)", pct, roundedDb)
+        } else {
+            String.format(Locale.ROOT, "%d%% (+%.1f dB boost)", pct, gain.boostDb)
+        }
+    } else {
+        String.format(Locale.ROOT, "%d%%", pct)
+    }
 }
 
 @Composable

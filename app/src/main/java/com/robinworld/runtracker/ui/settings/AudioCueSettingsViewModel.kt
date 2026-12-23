@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.robinworld.runtracker.data.audio.InstalledVoicePack
 import com.robinworld.runtracker.data.audio.VoicePackImportResult
 import com.robinworld.runtracker.data.audio.VoicePackRepository
+import com.robinworld.runtracker.data.prefs.CueMusicBehavior
 import com.robinworld.runtracker.data.prefs.CueTriggerMode
 import com.robinworld.runtracker.data.prefs.UserSettings
 import com.robinworld.runtracker.data.prefs.UserSettingsLoadState
@@ -269,6 +270,15 @@ class AudioCueSettingsViewModel @Inject constructor(
 
     fun setCueWarmupRampEnabled(enabled: Boolean) {
         viewModelScope.launch { userSettingsRepository.setCueWarmupRampEnabled(enabled) }
+    }
+
+    fun setCueVolume(volume: Float) {
+        val clean = UserSettingsMapper.sanitizeCueVolume(volume)
+        viewModelScope.launch { userSettingsRepository.setCueVolume(clean) }
+    }
+
+    fun setCueMusicBehavior(behavior: CueMusicBehavior) {
+        viewModelScope.launch { userSettingsRepository.setCueMusicBehavior(behavior) }
     }
 
     fun selectVoicePack(packId: String?) {

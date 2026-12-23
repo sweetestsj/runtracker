@@ -14,6 +14,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.robinworld.runtracker.BuildConfig
 import com.robinworld.runtracker.ui.navigation.TopLevelDestination
 
 @Composable
@@ -125,5 +126,13 @@ fun MoreScreen(
                 )
             }
         }
+        Text(
+            text = "RunTracker v${BuildConfig.VERSION_NAME} (${BuildConfig.BUILD_SHA})",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .padding(top = 8.dp)
+                .testTag("more_build_version_footer"),
+        )
     }
 }

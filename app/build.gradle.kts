@@ -21,6 +21,29 @@ android {
         versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        val buildSha: String = run {
+            val envSha = System.getenv("GITHUB_SHA")?.trim()?.take(7)?.takeIf { it.isNotEmpty() }
+            if (envSha != null) {
+                envSha
+            } else {
+                runCatching {
+                    val proc = ProcessBuilder("git", "rev-parse", "--short", "HEAD")
+                        .directory(rootDir)
+                        .redirectErrorStream(true)
+                        .start()
+                    val output = proc.inputStream.bufferedReader().use { it.readText() }.trim()
+                    if (proc.waitFor() == 0 && output.matches(Regex("[0-9a-fA-F]{4,40}"))) {
+                        output.take(7)
+                    } else {
+                        "local"
+                    }
+                }.getOrDefault("local")
+            }
+        }.replace(Regex("[^0-9a-zA-Z._-]"), "")
+            .ifEmpty { "local" }
+
+        buildConfigField("String", "BUILD_SHA", "\"$buildSha\"")
     }
 
     buildTypes {
@@ -44,6 +67,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     testOptions {

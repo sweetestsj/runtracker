@@ -35,8 +35,18 @@ class RunFormattersTest {
     @Test
     fun `formats cue summaries and default time-of-day run titles`() {
         assertEquals(
-            "Audio: Every 500 m",
+            "0.1–0.5k ramp · every 500m",
             RunFormatters.formatCueSummary(UserSettings()),
+        )
+        assertEquals(
+            "Audio: Every 500 m",
+            RunFormatters.formatCueSummary(UserSettings(cueWarmupRampEnabled = false)),
+        )
+        assertEquals(
+            "Audio: Every 100 m",
+            RunFormatters.formatCueSummary(
+                UserSettings(cueWarmupRampEnabled = true, cueDistanceIntervalMeters = 100),
+            ),
         )
         assertEquals(
             "Audio: Every 90 s",

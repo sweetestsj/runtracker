@@ -58,6 +58,19 @@ enum class VoiceTone(
     }
 }
 
+enum class CueMusicBehavior {
+    PAUSE_MUSIC,
+    DUCK_MUSIC,
+    MIX;
+
+    companion object {
+        fun fromStorage(raw: String?): CueMusicBehavior {
+            val normalized = raw?.trim()?.uppercase(Locale.ROOT) ?: return PAUSE_MUSIC
+            return entries.firstOrNull { it.name == normalized } ?: PAUSE_MUSIC
+        }
+    }
+}
+
 data class UserSettings(
     val distanceUnit: DistanceUnit = DistanceUnit.KM,
     val thresholdPaceSecPerKm: Double = DEFAULT_THRESHOLD_PACE_SEC_PER_KM,
@@ -81,6 +94,8 @@ data class UserSettings(
     val cueVoiceTone: VoiceTone = VoiceTone.NEUTRAL,
     val cueWarmupRampEnabled: Boolean = true,
     val cueVoicePackId: String? = null,
+    val cueVolume: Float = DEFAULT_CUE_VOLUME,
+    val cueMusicBehavior: CueMusicBehavior = CueMusicBehavior.PAUSE_MUSIC,
 ) {
     companion object {
         const val DEFAULT_THRESHOLD_PACE_SEC_PER_KM: Double = 300.0
@@ -89,5 +104,6 @@ data class UserSettings(
         const val DEFAULT_CUE_DISTANCE_INTERVAL_METERS: Int = 500
         const val DEFAULT_CUE_TIME_INTERVAL_SECONDS: Int = 120
         const val DEFAULT_CUE_SPEECH_RATE: Float = 1.0f
+        const val DEFAULT_CUE_VOLUME: Float = 1.5f
     }
 }

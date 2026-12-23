@@ -2,8 +2,12 @@ package com.robinworld.runtracker.service
 
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.media.audiofx.LoudnessEnhancer
 import android.os.Handler
 import android.os.HandlerThread
+import com.robinworld.runtracker.data.prefs.UserSettings
+import com.robinworld.runtracker.domain.audio.CueVolumePolicy
+import com.robinworld.runtracker.domain.audio.ResolvedCueAudioGain
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -18,6 +22,7 @@ interface VoiceClipPlayer {
         steps: List<ClipPlaybackFileStep>,
         utteranceId: String,
         listener: UtteranceListener,
+        cueVolume: Float = UserSettings.DEFAULT_CUE_VOLUME,
     ): Boolean
 
     fun stop()
@@ -29,6 +34,7 @@ object NoOpVoiceClipPlayer : VoiceClipPlayer {
         steps: List<ClipPlaybackFileStep>,
         utteranceId: String,
         listener: UtteranceListener,
+        cueVolume: Float,
     ): Boolean = false
 
     override fun stop() = Unit
@@ -46,6 +52,7 @@ class AndroidVoiceClipPlayer @Inject constructor() : VoiceClipPlayer {
     private var handlerThread: HandlerThread? = null
     private var handler: Handler? = null
     private var activePlayer: MediaPlayer? = null
+    private var activeEnhancer: LoudnessEnhancer? = null
     private var pendingPauseRunnable: Runnable? = null
     private var playGen: Long = 0L
     private var isShutdown: Boolean = false
@@ -71,11 +78,13 @@ class AndroidVoiceClipPlayer @Inject constructor() : VoiceClipPlayer {
         steps: List<ClipPlaybackFileStep>,
         utteranceId: String,
         listener: UtteranceListener,
+        cueVolume: Float,
     ): Boolean {
         val validSteps = steps.filter {
             (it.file != null && it.file.isFile && it.file.length() > 0L) || it.pauseMs > 0L
         }
         if (validSteps.none { it.file != null }) return false
+        val gain = CueVolumePolicy.resolve(cueVolume)
 
         val bgHandler = ensureHandler() ?: return false
         val myGen: Long
@@ -88,7 +97,15 @@ class AndroidVoiceClipPlayer @Inject constructor() : VoiceClipPlayer {
 
         val posted = bgHandler.post {
             listener.onStart(utteranceId)
-            playNextStep(bgHandler, validSteps, index = 0, myGen = myGen, utteranceId = utteranceId, listener = listener)
+            playNextStep(
+                bgHandler = bgHandler,
+                steps = validSteps,
+                index = 0,
+                myGen = myGen,
+                utteranceId = utteranceId,
+                listener = listener,
+                gain = gain,
+            )
         }
         return posted
     }
@@ -123,6 +140,7 @@ class AndroidVoiceClipPlayer @Inject constructor() : VoiceClipPlayer {
         myGen: Long,
         utteranceId: String,
         listener: UtteranceListener,
+        gain: ResolvedCueAudioGain,
     ) {
         synchronized(lock) {
             if (isShutdown || playGen != myGen) return
@@ -141,7 +159,7 @@ class AndroidVoiceClipPlayer @Inject constructor() : VoiceClipPlayer {
                     if (isShutdown || playGen != myGen) return@Runnable
                     pendingPauseRunnable = null
                 }
-                playNextStep(bgHandler, steps, index + 1, myGen, utteranceId, listener)
+                playNextStep(bgHandler, steps, index + 1, myGen, utteranceId, listener, gain)
             }
             synchronized(lock) {
                 if (isShutdown || playGen != myGen) return
@@ -155,9 +173,10 @@ class AndroidVoiceClipPlayer @Inject constructor() : VoiceClipPlayer {
             MediaPlayer().apply {
                 setAudioAttributes(audioAttributes)
                 setDataSource(file.absolutePath)
+                setVolume(gain.normalizedVolume, gain.normalizedVolume)
                 setOnCompletionListener { mp ->
                     releaseIfCurrent(mp, myGen)
-                    playNextStep(bgHandler, steps, index + 1, myGen, utteranceId, listener)
+                    playNextStep(bgHandler, steps, index + 1, myGen, utteranceId, listener, gain)
                 }
                 setOnErrorListener { mp, _, _ ->
                     releaseIfCurrent(mp, myGen)
@@ -173,15 +192,39 @@ class AndroidVoiceClipPlayer @Inject constructor() : VoiceClipPlayer {
             return
         }
 
+        var enhancer: LoudnessEnhancer? = null
+        if (gain.loudnessBoostMb > 0) {
+            val sessionId = runCatching { player.audioSessionId }.getOrDefault(0)
+            if (sessionId > 0) {
+                runCatching {
+                    val created = LoudnessEnhancer(sessionId)
+                    enhancer = created
+                    created.setTargetGain(gain.loudnessBoostMb)
+                    created.enabled = true
+                }.onFailure {
+                    enhancer?.let {
+                        runCatching { it.enabled = false }
+                        runCatching { it.release() }
+                    }
+                    enhancer = null
+                }
+            }
+        }
+
         val shouldStart = synchronized(lock) {
             if (isShutdown || playGen != myGen) {
                 false
             } else {
                 activePlayer = player
+                activeEnhancer = enhancer
                 true
             }
         }
         if (!shouldStart) {
+            enhancer?.let {
+                runCatching { it.enabled = false }
+                runCatching { it.release() }
+            }
             runCatching { player.release() }
             return
         }
@@ -197,13 +240,21 @@ class AndroidVoiceClipPlayer @Inject constructor() : VoiceClipPlayer {
     }
 
     private fun releaseIfCurrent(mp: MediaPlayer, myGen: Long) {
-        val toRelease = synchronized(lock) {
+        val enhancerToRelease = synchronized(lock) {
             if (playGen == myGen && activePlayer === mp) {
                 activePlayer = null
+                val enh = activeEnhancer
+                activeEnhancer = null
+                enh
+            } else {
+                null
             }
-            mp
         }
-        runCatching { toRelease.release() }
+        enhancerToRelease?.let {
+            runCatching { it.enabled = false }
+            runCatching { it.release() }
+        }
+        runCatching { mp.release() }
     }
 
     private fun cancelActiveLocked(bgHandler: Handler?) {
@@ -211,6 +262,12 @@ class AndroidVoiceClipPlayer @Inject constructor() : VoiceClipPlayer {
             bgHandler?.removeCallbacks(runnable)
         }
         pendingPauseRunnable = null
+        val enhancer = activeEnhancer
+        activeEnhancer = null
+        if (enhancer != null) {
+            runCatching { enhancer.enabled = false }
+            runCatching { enhancer.release() }
+        }
         val player = activePlayer
         activePlayer = null
         if (player != null) {

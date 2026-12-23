@@ -1,5 +1,6 @@
 package com.robinworld.runtracker.data.prefs
 
+import com.robinworld.runtracker.domain.audio.CueVolumePolicy
 import com.robinworld.runtracker.domain.audio.VoicePackManifest
 
 /**
@@ -29,11 +30,15 @@ object UserSettingsMapper {
     const val KEY_CUE_VOICE_TONE = "cue_voice_tone"
     const val KEY_CUE_WARMUP_RAMP_ENABLED = "cue_warmup_ramp_enabled"
     const val KEY_CUE_VOICE_PACK_ID = "cue_voice_pack_id"
+    const val KEY_CUE_VOLUME = "cue_volume"
+    const val KEY_CUE_MUSIC_BEHAVIOR = "cue_music_behavior"
 
     const val MIN_CUE_DISTANCE_INTERVAL_METERS = 1
     const val MIN_CUE_TIME_INTERVAL_SECONDS = 1
     const val MIN_CUE_SPEECH_RATE = 0.75f
     const val MAX_CUE_SPEECH_RATE = 1.5f
+    const val MIN_CUE_VOLUME = CueVolumePolicy.MIN_VOLUME
+    const val MAX_CUE_VOLUME = CueVolumePolicy.MAX_VOLUME
     const val MIN_WEEKLY_DISTANCE_GOAL_METERS = 0.0
     const val MIN_AUTO_PAUSE_SPEED_THRESHOLD_MPS = 0.0f
 
@@ -91,6 +96,11 @@ object UserSettingsMapper {
             cueWarmupRampEnabled = raw[KEY_CUE_WARMUP_RAMP_ENABLED] as? Boolean
                 ?: defaults.cueWarmupRampEnabled,
             cueVoicePackId = sanitizeCueVoicePackId(raw[KEY_CUE_VOICE_PACK_ID] as? String),
+            cueVolume = sanitizeCueVolume(
+                raw[KEY_CUE_VOLUME] as? Float
+                    ?: defaults.cueVolume,
+            ),
+            cueMusicBehavior = CueMusicBehavior.fromStorage(raw[KEY_CUE_MUSIC_BEHAVIOR] as? String),
         )
     }
 
@@ -108,6 +118,7 @@ object UserSettingsMapper {
         cueTimeIntervalSeconds = sanitizeCueTimeIntervalSeconds(settings.cueTimeIntervalSeconds),
         cueSpeechRate = sanitizeCueSpeechRate(settings.cueSpeechRate),
         cueVoicePackId = sanitizeCueVoicePackId(settings.cueVoicePackId),
+        cueVolume = sanitizeCueVolume(settings.cueVolume),
     )
 
     fun sanitizeThresholdPaceSecPerKm(value: Double): Double {
@@ -148,5 +159,12 @@ object UserSettingsMapper {
 
     fun sanitizeCueVoicePackId(raw: String?): String? {
         return VoicePackManifest.sanitizePackId(raw)
+    }
+
+    fun sanitizeCueVolume(value: Float): Float {
+        if (!value.isFinite()) {
+            return UserSettings.DEFAULT_CUE_VOLUME
+        }
+        return value.coerceIn(MIN_CUE_VOLUME, MAX_CUE_VOLUME)
     }
 }

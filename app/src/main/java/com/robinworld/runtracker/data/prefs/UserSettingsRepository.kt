@@ -164,6 +164,15 @@ class UserSettingsRepository @Inject constructor(
         }
     }
 
+    suspend fun setCueVolume(volume: Float) {
+        val sanitized = UserSettingsMapper.sanitizeCueVolume(volume)
+        dataStore.edit { it[KEY_CUE_VOLUME] = sanitized }
+    }
+
+    suspend fun setCueMusicBehavior(behavior: CueMusicBehavior) {
+        dataStore.edit { it[KEY_CUE_MUSIC_BEHAVIOR] = behavior.name }
+    }
+
     suspend fun resetToDefaults() {
         dataStore.edit { preferences ->
             preferences.clear()
@@ -207,6 +216,8 @@ class UserSettingsRepository @Inject constructor(
         } else {
             preferences[KEY_CUE_VOICE_PACK_ID] = cleanPackId
         }
+        preferences[KEY_CUE_VOLUME] = settings.cueVolume
+        preferences[KEY_CUE_MUSIC_BEHAVIOR] = settings.cueMusicBehavior.name
     }
 
     companion object {
@@ -249,5 +260,8 @@ class UserSettingsRepository @Inject constructor(
             booleanPreferencesKey(UserSettingsMapper.KEY_CUE_WARMUP_RAMP_ENABLED)
         val KEY_CUE_VOICE_PACK_ID =
             stringPreferencesKey(UserSettingsMapper.KEY_CUE_VOICE_PACK_ID)
+        val KEY_CUE_VOLUME = floatPreferencesKey(UserSettingsMapper.KEY_CUE_VOLUME)
+        val KEY_CUE_MUSIC_BEHAVIOR =
+            stringPreferencesKey(UserSettingsMapper.KEY_CUE_MUSIC_BEHAVIOR)
     }
 }
