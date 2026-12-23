@@ -359,82 +359,7 @@ private fun RunDetailBody(
             .testTag("detail_content"),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        PaceColoredRouteMapCanvas(
-            paceSegments = content.paceSegments,
-            fallbackPoints = content.fallbackRoutePoints,
-            highlightedPoints = content.highlightedRoutePoints,
-            scrubLocation = content.scrubLocation,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(240.dp),
-        )
-
-        // Pace Legend
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            PaceZone.entries.forEach { zone ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(paceZoneColor(zone)),
-                    )
-                    Text(
-                        text = "Z${zone.zoneNumber}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-
-        if (content.prs.isNotEmpty()) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.testTag("detail_pr_section"),
-            ) {
-                Text(
-                    text = "Personal Records (tap to highlight segment)",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    content.prs.forEach { pr ->
-                        val selected = content.selectedPrId == pr.id
-                        val bestSuffix = if (pr.isCurrentBest) " • Best" else ""
-                        FilterChip(
-                            selected = selected,
-                            onClick = { callbacks.onSelectPrHighlight(pr.id) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.EmojiEvents,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            },
-                            label = {
-                                Text(
-                                    "${pr.label}: ${UnitFormatter.formatDurationClock(pr.durationMs)}$bestSuffix",
-                                )
-                            },
-                            modifier = Modifier.testTag("detail_pr_chip_${pr.distanceKey}"),
-                        )
-                    }
-                }
-            }
-        }
-
-        // Summary Metrics Grid
+        // 1. Summary Metrics Grid (at very top)
         Card(
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -554,6 +479,7 @@ private fun RunDetailBody(
             }
         }
 
+        // 2. Weather & Wind Card (when available)
         content.weather?.let { weather ->
             WeatherWindCard(
                 weatherState = WeatherLoadState.Loaded(weather),
@@ -562,6 +488,90 @@ private fun RunDetailBody(
             )
         }
 
+        // 3. Splits Table (defaults to 500m when interval splits are available)
+        SplitsTableCard(
+            splits = content.splits,
+            unit = unit,
+            splits500m = content.splits500m,
+        )
+
+        // 4. Real Street Map + Pace Zone Legend + Personal Records
+        PaceColoredRouteMapCanvas(
+            paceSegments = content.paceSegments,
+            fallbackPoints = content.fallbackRoutePoints,
+            highlightedPoints = content.highlightedRoutePoints,
+            scrubLocation = content.scrubLocation,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(240.dp),
+        )
+
+        // Pace Legend
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PaceZone.entries.forEach { zone ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(paceZoneColor(zone)),
+                    )
+                    Text(
+                        text = "Z${zone.zoneNumber}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        if (content.prs.isNotEmpty()) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.testTag("detail_pr_section"),
+            ) {
+                Text(
+                    text = "Personal Records (tap to highlight segment)",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    content.prs.forEach { pr ->
+                        val selected = content.selectedPrId == pr.id
+                        val bestSuffix = if (pr.isCurrentBest) " • Best" else ""
+                        FilterChip(
+                            selected = selected,
+                            onClick = { callbacks.onSelectPrHighlight(pr.id) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.EmojiEvents,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            label = {
+                                Text(
+                                    "${pr.label}: ${UnitFormatter.formatDurationClock(pr.durationMs)}$bestSuffix",
+                                )
+                            },
+                            modifier = Modifier.testTag("detail_pr_chip_${pr.distanceKey}"),
+                        )
+                    }
+                }
+            }
+        }
+
+        // 5. Elevation Profile & Pace Profile touch-scrubbing charts
         ActivityChartsSection(
             chartSeries = content.chartSeries,
             unit = unit,
@@ -570,12 +580,7 @@ private fun RunDetailBody(
             onScrubFractionChanged = callbacks.onScrubChart,
         )
 
-        SplitsTableCard(
-            splits = content.splits,
-            unit = unit,
-            splits500m = content.splits500m,
-        )
-
+        // 6. Pace Zones breakdown card
         PaceZoneBreakdownCard(
             zones = content.paceZones,
         )

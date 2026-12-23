@@ -2,9 +2,13 @@ package com.robinworld.runtracker.domain.metrics
 
 import com.robinworld.runtracker.data.db.RunType
 import com.robinworld.runtracker.data.prefs.DistanceUnit
+import java.time.LocalDate
 import java.time.ZoneId
+import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UnitFormatterTest {
@@ -55,6 +59,25 @@ class UnitFormatterTest {
             zoneId = ZoneId.of("UTC"),
         )
         assertEquals("Nov 14, 2023 • 10:13 PM", formattedDateTime)
+        val dec22Ms = LocalDate.of(2026, 12, 22).atTime(18, 30).toInstant(ZoneOffset.UTC).toEpochMilli()
+        val dec22Date = UnitFormatter.formatRunDate(dec22Ms, ZoneId.of("UTC"))
+        val dec22DateTime = UnitFormatter.formatRunDateTime(dec22Ms, ZoneId.of("UTC"))
+        assertEquals("Dec 22, 2026", dec22Date)
+        assertEquals("Dec 22, 2026 • 6:30 PM", dec22DateTime)
+        assertFalse(dec22Date.contains("M12"))
+        assertFalse(dec22DateTime.contains("M12"))
+
+        val expectedMonths = listOf(
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        )
+        expectedMonths.forEachIndexed { index, abbr ->
+            val monthMs = LocalDate.of(2026, index + 1, 15).atTime(9, 0).toInstant(ZoneOffset.UTC).toEpochMilli()
+            val dateStr = UnitFormatter.formatRunDate(monthMs, ZoneId.of("UTC"))
+            assertTrue("Expected $abbr in $dateStr", dateStr.startsWith("$abbr 15, 2026"))
+            assertFalse("Unexpected CLDR Mxx in $dateStr", Regex("^M\\d{2}\\b").containsMatchIn(dateStr))
+        }
+
         // Extreme negative / huge timestamps clamp safely without throwing
         assertEquals("Jan 1, 1970", UnitFormatter.formatRunDate(-999_999L, ZoneId.of("UTC")))
         assertEquals("Jan 1, 2100", UnitFormatter.formatRunDate(Long.MAX_VALUE, ZoneId.of("UTC")))

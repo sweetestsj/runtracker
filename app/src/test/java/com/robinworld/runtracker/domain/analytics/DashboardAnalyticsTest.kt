@@ -263,5 +263,23 @@ class DashboardAnalyticsTest {
         assertEquals("Feb", jan2026Snap.volumeBuckets.first().label)
         assertEquals("Jan", jan2026Snap.volumeBuckets.last().label)
         assertEquals(11_000.0, jan2026Snap.volumeBuckets.last().distanceMeters, 0.001)
+
+        // December labels in W4 ("Dec ...") and Y1 ("Dec") use English month names, never CLDR M12
+        val dec22_2026 = LocalDate.of(2026, 12, 22)
+        val decW4Snap = DashboardAnalytics.compute(
+            runs = listOf(RunSummaryInput(3L, epochMsAtUtcDay(dec22_2026), 6_000.0, 1_800_000L)),
+            weeklyGoalMeters = 20_000.0,
+            todayEpochDay = dec22_2026.toEpochDay(),
+            volumeRange = VolumeRange.W4,
+        )
+        val decY1Snap = DashboardAnalytics.compute(
+            runs = listOf(RunSummaryInput(3L, epochMsAtUtcDay(dec22_2026), 6_000.0, 1_800_000L)),
+            weeklyGoalMeters = 20_000.0,
+            todayEpochDay = dec22_2026.toEpochDay(),
+            volumeRange = VolumeRange.Y1,
+        )
+        assertTrue(decW4Snap.volumeBuckets.last().label.startsWith("Dec "))
+        assertFalse(decW4Snap.volumeBuckets.last().label.contains("M12"))
+        assertEquals("Dec", decY1Snap.volumeBuckets.last().label)
     }
 }

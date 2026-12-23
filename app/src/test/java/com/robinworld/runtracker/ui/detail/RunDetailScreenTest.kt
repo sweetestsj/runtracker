@@ -1,6 +1,9 @@
 package com.robinworld.runtracker.ui.detail
 
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -56,7 +59,7 @@ class RunDetailScreenTest {
     }
 
     @Test
-    fun `renders full activity detail charts splits pace zones PR highlight edit dialog delete dialog and export GPX hook`() {
+    fun `renders full activity detail in requested order with 500m splits default PR highlight edit delete and export GPX`() {
         var prHighlightedId: Long? = null
         var scrubbedFraction: Float? = null
         var savedMetadata: Triple<String, String, RunType>? = null
@@ -156,11 +159,27 @@ class RunDetailScreenTest {
             }
         }
 
-        composeRule.onNodeWithTag("pace_route_map_canvas").assertIsDisplayed()
-        composeRule.onNodeWithTag("detail_pr_chip_1K").performScrollTo().performClick()
-        assertEquals(11L, prHighlightedId)
+        // Verify strict top-to-bottom section ordering:
+        // Summary -> Weather -> Splits -> Route Map -> PRs -> Elevation/Pace Profiles -> Pace Zones
+        val summaryTop = composeRule.onNodeWithTag("detail_metrics_card").fetchSemanticsNode().positionInRoot.y
+        val weatherTop = composeRule.onNodeWithTag("weather_wind_card").fetchSemanticsNode().positionInRoot.y
+        val splitsTop = composeRule.onNodeWithTag("detail_splits_card").fetchSemanticsNode().positionInRoot.y
+        val mapTop = composeRule.onNodeWithTag("pace_route_map_canvas").fetchSemanticsNode().positionInRoot.y
+        val prsTop = composeRule.onNodeWithTag("detail_pr_section").fetchSemanticsNode().positionInRoot.y
+        val elevTop = composeRule.onNodeWithTag("detail_elevation_chart").fetchSemanticsNode().positionInRoot.y
+        val paceTop = composeRule.onNodeWithTag("detail_pace_chart").fetchSemanticsNode().positionInRoot.y
+        val zonesTop = composeRule.onNodeWithTag("detail_pace_zones_card").fetchSemanticsNode().positionInRoot.y
 
-        composeRule.onNodeWithTag("detail_metric_distance").performScrollTo().assertTextContains("1.00 km")
+        assertTrue("Expected Summary above Weather ($summaryTop < $weatherTop)", summaryTop < weatherTop)
+        assertTrue("Expected Weather above Splits ($weatherTop < $splitsTop)", weatherTop < splitsTop)
+        assertTrue("Expected Splits above Route Map ($splitsTop < $mapTop)", splitsTop < mapTop)
+        assertTrue("Expected Route Map above PRs ($mapTop < $prsTop)", mapTop < prsTop)
+        assertTrue("Expected PRs above Elevation Chart ($prsTop < $elevTop)", prsTop < elevTop)
+        assertTrue("Expected Elevation Chart above Pace Chart ($elevTop < $paceTop)", elevTop < paceTop)
+        assertTrue("Expected Pace Chart above Pace Zones ($paceTop < $zonesTop)", paceTop < zonesTop)
+
+        // Summary panel is at the top and immediately visible
+        composeRule.onNodeWithTag("detail_metric_distance").assertIsDisplayed().assertTextContains("1.00 km")
         composeRule.onNodeWithTag("detail_metric_avg_pace").assertTextContains("4:10 /km")
         composeRule.onNodeWithTag("detail_metric_ngp").assertTextContains("4:05 /km")
         composeRule.onNodeWithTag("detail_metric_rtss").assertTextContains("18")
@@ -180,6 +199,27 @@ class RunDetailScreenTest {
         composeRule.onNodeWithTag("weather_wind_effect_chip").assertTextContains("Tailwind")
         composeRule.onNodeWithTag("weather_condition").assertTextContains("Clear")
 
+        // Splits default to 500m when intervalSplits500m is non-empty, and toggle cleanly to 1 km and back
+        composeRule.onNodeWithTag("detail_splits_toggle_500m").performScrollTo().assertIsSelected()
+        composeRule.onNodeWithTag("detail_splits_toggle_unit").assertIsNotSelected()
+        composeRule.onNodeWithTag("interval_split_row_1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("interval_split_row_2").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("detail_split_row_1").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("detail_splits_toggle_unit").performScrollTo().performClick()
+        composeRule.onNodeWithTag("detail_splits_toggle_unit").assertIsSelected()
+        composeRule.onNodeWithTag("detail_split_row_1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("interval_split_row_1").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("detail_splits_toggle_500m").performScrollTo().performClick()
+        composeRule.onNodeWithTag("interval_split_row_1").performScrollTo().assertIsDisplayed()
+
+        // Map & PR chip
+        composeRule.onNodeWithTag("pace_route_map_canvas").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("detail_pr_chip_1K").performScrollTo().performClick()
+        assertEquals(11L, prHighlightedId)
+
+        // Elevation & Pace charts
         composeRule.onNodeWithTag("detail_chart_scrub_readout").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("detail_chart_scrub_clear_btn").performClick()
         assertEquals(null, scrubbedFraction)
@@ -190,14 +230,6 @@ class RunDetailScreenTest {
         }
         assertTrue((scrubbedFraction ?: -1f) in 0.4f..0.6f)
         composeRule.onNodeWithTag("detail_pace_chart").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("detail_split_row_1").performScrollTo().assertIsDisplayed()
-
-        // Toggle 500m / 1 km splits
-        composeRule.onNodeWithTag("detail_splits_toggle_500m").performScrollTo().performClick()
-        composeRule.onNodeWithTag("interval_split_row_1").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("interval_split_row_2").assertIsDisplayed()
-        composeRule.onNodeWithTag("detail_splits_toggle_unit").performScrollTo().performClick()
-        composeRule.onNodeWithTag("detail_split_row_1").performScrollTo().assertIsDisplayed()
 
         composeRule.onNodeWithTag("detail_pace_zones_card").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("detail_pace_zone_pct_5").assertTextContains("100%", substring = true)
@@ -273,5 +305,58 @@ class RunDetailScreenTest {
         composeRule.onNodeWithTag("detail_export_gpx_btn").performClick()
         composeRule.onNodeWithText("GPX export unavailable").assertIsDisplayed()
         composeRule.onNodeWithTag("weather_wind_card").assertDoesNotExist()
+    }
+
+    @Test
+    fun `splits table falls back to 1 mi default when 500m interval splits are empty`() {
+        val content = RunDetailContent(
+            run = RunEntity(id = 2L, status = RunStatus.COMPLETED, startedAtMs = 1_000L, title = "Mile Run"),
+            displayTitle = "Mile Run",
+            unit = DistanceUnit.MILE,
+            thresholdPaceSecPerKm = 300.0,
+            shoeName = null,
+            editableShoes = emptyList(),
+            prs = emptyList(),
+            selectedPrId = null,
+            paceSegments = emptyList(),
+            fallbackRoutePoints = emptyList(),
+            highlightedRoutePoints = emptyList(),
+            chartSeries = RouteChartProjection.buildChartSeries(emptyList()),
+            scrubFraction = null,
+            scrubSample = null,
+            scrubLocation = null,
+            splits = listOf(
+                com.robinworld.runtracker.domain.metrics.SplitDisplayRow(
+                    splitNumber = 1,
+                    unitType = DistanceUnit.MILE,
+                    distanceMeters = 1_609.344,
+                    durationMs = 480_000L,
+                    paceSecPerKm = 298.26,
+                    elevationGainMeters = 5.0,
+                    elevationLossMeters = 2.0,
+                    avgGradeAdjustedPaceSecPerKm = 295.0,
+                    paceRatioToFastest = 1f,
+                ),
+            ),
+            paceZones = RouteChartProjection.computePaceZoneBreakdown(emptyList(), 300.0),
+            splits500m = emptyList(),
+        )
+
+        composeRule.setContent {
+            RunTrackerTheme(dynamicColor = false) {
+                RunDetailScreen(
+                    uiState = RunDetailUiState(loadState = RunDetailLoadState.Ready(content)),
+                    callbacks = RunDetailCallbacks(),
+                    onNavigateBack = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("detail_splits_toggle_unit").performScrollTo().assertIsSelected()
+        composeRule.onNodeWithTag("detail_splits_toggle_unit").assertTextContains("1 mi")
+        composeRule.onNodeWithTag("detail_splits_toggle_500m").assertIsNotSelected()
+        composeRule.onNodeWithTag("detail_split_row_1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("detail_splits_toggle_500m").performScrollTo().performClick()
+        composeRule.onNodeWithTag("interval_splits_empty").performScrollTo().assertIsDisplayed()
     }
 }
