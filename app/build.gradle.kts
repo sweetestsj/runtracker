@@ -1,5 +1,6 @@
 import com.android.build.api.variant.HasHostTestsBuilder
 import com.android.build.api.variant.HostTestBuilder
+import java.io.File
 
 plugins {
     alias(libs.plugins.android.application)
@@ -9,15 +10,40 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+fun computeAppVersionCode(repoRoot: File): Int {
+    val gitCommitCount = runCatching {
+        val proc = ProcessBuilder("git", "rev-list", "--count", "HEAD")
+            .directory(repoRoot)
+            .redirectErrorStream(true)
+            .start()
+        val output = proc.inputStream.bufferedReader().use { it.readText() }.trim()
+        if (proc.waitFor() == 0) output.toIntOrNull() else null
+    }.getOrNull()
+
+    if (gitCommitCount != null && gitCommitCount > 1) {
+        return gitCommitCount
+    }
+
+    val ciRunFallback = System.getenv("GITHUB_RUN_NUMBER")
+        ?.trim()
+        ?.toIntOrNull()
+        ?.takeIf { it in 1..(Int.MAX_VALUE - 100) }
+        ?.plus(100)
+
+    return (ciRunFallback ?: gitCommitCount ?: 2).coerceAtLeast(2)
+}
+
 android {
     namespace = "com.robinworld.runtracker"
     compileSdk = 35
+
+    val appVersionCode = computeAppVersionCode(rootDir)
 
     defaultConfig {
         applicationId = "com.robinworld.runtracker"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
+        versionCode = appVersionCode
         versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -46,7 +72,19 @@ android {
         buildConfigField("String", "BUILD_SHA", "\"$buildSha\"")
     }
 
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
