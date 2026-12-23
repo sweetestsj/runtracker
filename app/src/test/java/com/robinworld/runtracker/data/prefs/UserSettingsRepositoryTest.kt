@@ -102,6 +102,8 @@ class UserSettingsRepositoryTest {
                 repo1.setCueVoiceTone(VoiceTone.ENERGETIC)
                 repo1.setCueWarmupRampEnabled(false)
                 repo1.setCueVoicePackId("alex-coach")
+                repo1.setCueVolume(1.9f)
+                repo1.setCueMusicBehavior(CueMusicBehavior.DUCK_MUSIC)
             } finally {
                 job1.cancelAndJoin()
             }
@@ -139,6 +141,8 @@ class UserSettingsRepositoryTest {
                 assertEquals(VoiceTone.ENERGETIC, reloaded.cueVoiceTone)
                 assertFalse(reloaded.cueWarmupRampEnabled)
                 assertEquals("alex-coach", reloaded.cueVoicePackId)
+                assertEquals(1.9f, reloaded.cueVolume, 0.0f)
+                assertEquals(CueMusicBehavior.DUCK_MUSIC, reloaded.cueMusicBehavior)
                 repo2.setCueVoicePackId(null)
                 assertNull(repo2.settings.first().cueVoicePackId)
             } finally {
@@ -179,6 +183,13 @@ class UserSettingsRepositoryTest {
 
             repo.setCueSpeechRate(Float.NaN)
             assertEquals(1.0f, repo.settings.first().cueSpeechRate, 0.0f)
+
+            repo.setCueVolume(3.0f)
+            assertEquals(2.0f, repo.settings.first().cueVolume, 0.0f)
+            repo.setCueVolume(0.1f)
+            assertEquals(0.5f, repo.settings.first().cueVolume, 0.0f)
+            repo.setCueVolume(Float.NaN)
+            assertEquals(1.5f, repo.settings.first().cueVolume, 0.0f)
 
             repo.resetToDefaults()
             assertEquals(UserSettings(), repo.settings.first())
@@ -231,6 +242,8 @@ class UserSettingsRepositoryTest {
                 prefs[stringPreferencesKey(UserSettingsMapper.KEY_CUE_VOICE_TONE)] = "SCREAMING"
                 prefs[stringPreferencesKey(UserSettingsMapper.KEY_CUE_WARMUP_RAMP_ENABLED)] = "nope"
                 prefs[stringPreferencesKey(UserSettingsMapper.KEY_CUE_VOICE_PACK_ID)] = "../evil"
+                prefs[stringPreferencesKey(UserSettingsMapper.KEY_CUE_VOLUME)] = "loud"
+                prefs[stringPreferencesKey(UserSettingsMapper.KEY_CUE_MUSIC_BEHAVIOR)] = "MUTE_ALL"
                 // Write String under a Boolean key to verify immunity to ClassCastException
                 prefs[stringPreferencesKey(UserSettingsMapper.KEY_AUTO_PAUSE_ENABLED)] = "corrupt"
             }
@@ -247,6 +260,8 @@ class UserSettingsRepositoryTest {
             assertEquals(VoiceTone.NEUTRAL, loaded.cueVoiceTone)
             assertTrue(loaded.cueWarmupRampEnabled)
             assertNull(loaded.cueVoicePackId)
+            assertEquals(1.5f, loaded.cueVolume, 0.0f)
+            assertEquals(CueMusicBehavior.PAUSE_MUSIC, loaded.cueMusicBehavior)
             assertTrue(loaded.autoPauseEnabled)
         } finally {
             job.cancelAndJoin()

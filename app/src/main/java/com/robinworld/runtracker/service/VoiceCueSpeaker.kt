@@ -9,6 +9,7 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.robinworld.runtracker.data.audio.NoOpVoicePackLookup
 import com.robinworld.runtracker.data.audio.VoicePackLookup
+import com.robinworld.runtracker.data.prefs.CueMusicBehavior
 import com.robinworld.runtracker.data.prefs.UserSettings
 import com.robinworld.runtracker.data.prefs.UserSettingsMapper
 import com.robinworld.runtracker.data.prefs.VoiceGender
@@ -16,6 +17,8 @@ import com.robinworld.runtracker.data.prefs.VoiceTone
 import com.robinworld.runtracker.domain.audio.CueAnnouncement
 import com.robinworld.runtracker.domain.audio.CuePhraseFormatter
 import com.robinworld.runtracker.domain.audio.CueSpeechSegment
+import com.robinworld.runtracker.domain.audio.CueVolumePolicy
+import com.robinworld.runtracker.domain.audio.ResolvedCueAudioGain
 import com.robinworld.runtracker.domain.audio.RunEventType
 import com.robinworld.runtracker.domain.audio.TtsVoiceDescriptor
 import com.robinworld.runtracker.domain.audio.VoiceClipSequencePlanner
@@ -39,6 +42,7 @@ interface TtsEngine {
     fun setOnUtteranceCompletedListener(listener: UtteranceListener)
     fun setSpeechRate(rate: Float)
     fun setPitch(pitch: Float) = Unit
+    fun setVolume(cueVolume: Float) = Unit
     fun applyVoiceProfile(
         gender: VoiceGender,
         tone: VoiceTone,
@@ -66,6 +70,12 @@ interface TtsEngine {
 
 interface AudioFocusController {
     fun requestTransientDuckFocus(): Boolean
+    fun requestFocus(behavior: CueMusicBehavior): Boolean = when (behavior) {
+        CueMusicBehavior.MIX -> true
+        CueMusicBehavior.PAUSE_MUSIC,
+        CueMusicBehavior.DUCK_MUSIC,
+        -> requestTransientDuckFocus()
+    }
     fun abandonFocus()
 }
 
@@ -74,7 +84,15 @@ class AndroidTtsEngine @Inject constructor(
     @ApplicationContext context: Context,
 ) : TtsEngine {
     private val appContext = context.applicationContext
+    private val audioManager: AudioManager? =
+        appContext.getSystemService(AudioManager::class.java)
     private val lock = Any()
+    private val enhancerLock = Any()
+
+    internal var sessionIdProvider: () -> Int = { audioManager?.generateAudioSessionId() ?: 0 }
+    internal var loudnessBoostFactory: (Int) -> CueLoudnessBoost = { sessionId ->
+        AndroidCueLoudnessBoost(sessionId)
+    }
 
     private var tts: TextToSpeech? = null
     private var isInitialized = false
@@ -82,10 +100,14 @@ class AndroidTtsEngine @Inject constructor(
     private var isShutdown = false
     private var listener: UtteranceListener? = null
     private var speechRate: Float = UserSettings.DEFAULT_CUE_SPEECH_RATE
+    private var cueVolume: Float = UserSettings.DEFAULT_CUE_VOLUME
     private var voiceGender: VoiceGender = VoiceGender.DEFAULT
     private var voiceTone: VoiceTone = VoiceTone.NEUTRAL
     private var explicitPitch: Float? = null
     private var preferredLocale: Locale = Locale.US
+    private var audioSessionId: Int = 0
+    private var loudnessEnhancer: CueLoudnessBoost? = null
+    private var enhancerInitFailed: Boolean = false
 
     private var pendingGen: Long = 0L
     private var pendingSegments: List<CueSpeechSegment>? = null
@@ -117,6 +139,8 @@ class AndroidTtsEngine @Inject constructor(
         } else {
             applyVoiceProfileInternal(instance, gender, tone, baseRate)
         }
+        ensureAudioSessionId()
+        syncLoudnessEnhancer()
     }
 
     private fun ensureTts(): TextToSpeech? {
@@ -296,6 +320,18 @@ class AndroidTtsEngine @Inject constructor(
         instance?.let { runCatching { it.setPitch(clean) } }
     }
 
+    override fun setVolume(cueVolume: Float) {
+        val clean = UserSettingsMapper.sanitizeCueVolume(cueVolume)
+        val shouldApply = synchronized(lock) {
+            this.cueVolume = clean
+            isInitialized && !isShutdown
+        }
+        if (shouldApply) {
+            ensureAudioSessionId()
+            syncLoudnessEnhancer()
+        }
+    }
+
     override fun applyVoiceProfile(
         gender: VoiceGender,
         tone: VoiceTone,
@@ -371,8 +407,92 @@ class AndroidTtsEngine @Inject constructor(
             tts = null
             current
         }
+        // Lock order is strictly enhancerLock -> lock; release outside lock to prevent inversion.
+        synchronized(enhancerLock) {
+            releaseEnhancerLocked()
+        }
         instance?.let { runCatching { it.stop() } }
         instance?.let { runCatching { it.shutdown() } }
+    }
+
+    private fun ensureAudioSessionId(): Int {
+        synchronized(lock) {
+            if (audioSessionId > 0) return audioSessionId
+            if (isShutdown) return 0
+        }
+        val generated = runCatching { sessionIdProvider() }
+            .getOrDefault(0)
+        val cleanId = if (generated > 0) generated else 0
+        synchronized(lock) {
+            if (audioSessionId <= 0 && !isShutdown && cleanId > 0) {
+                audioSessionId = cleanId
+            }
+            return audioSessionId
+        }
+    }
+
+    /**
+     * Synchronizes the LoudnessEnhancer against the latest [cueVolume] and [isShutdown] state.
+     * Always acquires [enhancerLock] before [lock] so concurrent setVolume() calls converge
+     * strictly to the latest volume and shutdown() cannot race with setTargetGain()/enabled.
+     */
+    private fun syncLoudnessEnhancer() {
+        synchronized(enhancerLock) {
+            val (shutdown, latestVolume, sessionId) = synchronized(lock) {
+                Triple(isShutdown, cueVolume, audioSessionId)
+            }
+            if (shutdown) {
+                releaseEnhancerLocked()
+                return
+            }
+            if (enhancerInitFailed || sessionId <= 0) {
+                return
+            }
+            val targetMb = CueVolumePolicy.resolve(latestVolume).loudnessBoostMb
+                .coerceIn(0, CueVolumePolicy.MAX_BOOST_MB)
+            var enhancer = loudnessEnhancer
+            if (enhancer == null) {
+                if (targetMb <= 0) return
+                val created = runCatching { loudnessBoostFactory(sessionId) }.getOrNull()
+                if (created == null) {
+                    enhancerInitFailed = true
+                    return
+                }
+                loudnessEnhancer = created
+                enhancer = created
+            }
+            val ok = runCatching {
+                if (targetMb > 0) {
+                    enhancer.setTargetGain(targetMb)
+                    enhancer.enabled = true
+                } else {
+                    enhancer.setTargetGain(0)
+                    enhancer.enabled = false
+                }
+            }.isSuccess
+            if (!ok) {
+                enhancerInitFailed = true
+                releaseEnhancerLocked()
+            }
+        }
+    }
+
+    private fun releaseEnhancerLocked() {
+        val current = loudnessEnhancer
+        loudnessEnhancer = null
+        if (current != null) {
+            runCatching { current.enabled = false }
+            runCatching { current.release() }
+        }
+    }
+
+    internal fun buildSpeakParams(gain: ResolvedCueAudioGain, sessionId: Int): Bundle {
+        return Bundle().apply {
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, gain.normalizedVolume)
+            if (sessionId > 0) {
+                putInt(TextToSpeech.Engine.KEY_PARAM_SESSION_ID, sessionId)
+            }
+        }
     }
 
     private fun applyVoiceProfileInternal(
@@ -428,15 +548,20 @@ class AndroidTtsEngine @Inject constructor(
     ): Boolean {
         val validSegments = segments.filter { it.text.isNotBlank() }
         if (validSegments.isEmpty()) return false
+        val volume = synchronized(lock) { cueVolume }
+        val gain = CueVolumePolicy.resolve(volume)
+        val sessionId = ensureAudioSessionId()
+        syncLoudnessEnhancer()
         for (i in validSegments.indices) {
             val segment = validSegments[i]
             val isFirst = i == 0
             val isLast = i == validSegments.lastIndex
             val queueMode = if (isFirst) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            // Assign the real utteranceId to the FINAL segment so audio focus stays ducked across pauses.
+            // Assign the real utteranceId to the FINAL segment so audio focus holds across pauses.
             val segId = if (isLast) utteranceId else "${utteranceId}_seg_$i"
+            val params = buildSpeakParams(gain, sessionId)
             val status = runCatching {
-                speakCall(instance, segment.text, queueMode, Bundle(), segId)
+                speakCall(instance, segment.text, queueMode, params, segId)
             }.getOrElse { TextToSpeech.ERROR }
             if (status != TextToSpeech.SUCCESS) {
                 if (!isFirst) {
@@ -466,24 +591,49 @@ class AndroidAudioFocusController @Inject constructor(
         context.applicationContext.getSystemService(AudioManager::class.java)
     private val lock = Any()
     private var activeFocusRequest: AudioFocusRequest? = null
+    private var activeBehavior: CueMusicBehavior? = null
 
     private val focusAttributes: AudioAttributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .build()
 
-    override fun requestTransientDuckFocus(): Boolean {
+    override fun requestTransientDuckFocus(): Boolean = requestFocus(CueMusicBehavior.DUCK_MUSIC)
+
+    override fun requestFocus(behavior: CueMusicBehavior): Boolean {
+        if (behavior == CueMusicBehavior.MIX) {
+            abandonFocus()
+            return true
+        }
         val manager = audioManager ?: return false
         synchronized(lock) {
-            activeFocusRequest?.let { return true }
-            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                .setAudioAttributes(focusAttributes)
-                .setAcceptsDelayedFocusGain(false)
-                .setOnAudioFocusChangeListener { /* Ducking handled by system mixer */ }
-                .build()
-            val result = manager.requestAudioFocus(request)
+            val currentRequest = activeFocusRequest
+            if (currentRequest != null && activeBehavior == behavior) {
+                return true
+            }
+            if (currentRequest != null) {
+                activeFocusRequest = null
+                activeBehavior = null
+                runCatching { manager.abandonAudioFocusRequest(currentRequest) }
+            }
+            val request = runCatching {
+                val builder = when (behavior) {
+                    CueMusicBehavior.PAUSE_MUSIC -> AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                        .setWillPauseWhenDucked(true)
+                    CueMusicBehavior.DUCK_MUSIC -> AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    CueMusicBehavior.MIX -> return true
+                }
+                builder
+                    .setAudioAttributes(focusAttributes)
+                    .setAcceptsDelayedFocusGain(false)
+                    .setOnAudioFocusChangeListener { /* Focus transitions handled by system mixer */ }
+                    .build()
+            }.getOrNull() ?: return false
+            val result = runCatching { manager.requestAudioFocus(request) }
+                .getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
             return if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
                 activeFocusRequest = request
+                activeBehavior = behavior
                 true
             } else {
                 false
@@ -496,9 +646,10 @@ class AndroidAudioFocusController @Inject constructor(
         val requestToAbandon = synchronized(lock) {
             val current = activeFocusRequest
             activeFocusRequest = null
+            activeBehavior = null
             current
         } ?: return
-        manager.abandonAudioFocusRequest(requestToAbandon)
+        runCatching { manager.abandonAudioFocusRequest(requestToAbandon) }
     }
 }
 
@@ -528,6 +679,7 @@ class VoiceCueSpeaker @Inject constructor(
     private var utteranceGen: Long = 0L
     private var activeUtteranceId: String? = null
     private var hasAudioFocus: Boolean = false
+    private var activeFocusBehavior: CueMusicBehavior? = null
     private var isShutdown: Boolean = false
 
     private val _isMuted = MutableStateFlow(false)
@@ -557,10 +709,7 @@ class VoiceCueSpeaker @Inject constructor(
                 activeUtteranceId = null
                 runCatching { voiceClipPlayer.stop() }
                 runCatching { ttsEngine.stop() }
-                if (hasAudioFocus) {
-                    hasAudioFocus = false
-                    audioFocusController.abandonFocus()
-                }
+                releaseFocusLocked()
             }
         }
     }
@@ -576,6 +725,8 @@ class VoiceCueSpeaker @Inject constructor(
         speechRate: Float = UserSettings.DEFAULT_CUE_SPEECH_RATE,
         voiceGender: VoiceGender = VoiceGender.DEFAULT,
         voiceTone: VoiceTone = VoiceTone.NEUTRAL,
+        cueVolume: Float = UserSettings.DEFAULT_CUE_VOLUME,
+        musicBehavior: CueMusicBehavior = CueMusicBehavior.PAUSE_MUSIC,
     ) {
         if (text.isBlank()) return
         speakSegments(
@@ -583,6 +734,8 @@ class VoiceCueSpeaker @Inject constructor(
             speechRate = speechRate,
             voiceGender = voiceGender,
             voiceTone = voiceTone,
+            cueVolume = cueVolume,
+            musicBehavior = musicBehavior,
         )
     }
 
@@ -591,10 +744,13 @@ class VoiceCueSpeaker @Inject constructor(
         speechRate: Float = UserSettings.DEFAULT_CUE_SPEECH_RATE,
         voiceGender: VoiceGender = VoiceGender.DEFAULT,
         voiceTone: VoiceTone = VoiceTone.NEUTRAL,
+        cueVolume: Float = UserSettings.DEFAULT_CUE_VOLUME,
+        musicBehavior: CueMusicBehavior = CueMusicBehavior.PAUSE_MUSIC,
     ): Boolean {
         val validSegments = segments.filter { it.text.isNotBlank() }
         if (validSegments.isEmpty()) return false
         val cleanRate = UserSettingsMapper.sanitizeCueSpeechRate(speechRate)
+        val cleanVolume = UserSettingsMapper.sanitizeCueVolume(cueVolume)
 
         synchronized(lock) {
             if (isShutdown || _isMuted.value) return false
@@ -603,9 +759,7 @@ class VoiceCueSpeaker @Inject constructor(
             val utteranceId = "$UTTERANCE_PREFIX$gen"
             activeUtteranceId = utteranceId
             runCatching { voiceClipPlayer.stop() }
-            if (!hasAudioFocus) {
-                hasAudioFocus = audioFocusController.requestTransientDuckFocus()
-            }
+            acquireFocusForBehaviorLocked(musicBehavior)
 
             val queued = try {
                 ttsEngine.applyVoiceProfile(
@@ -613,6 +767,7 @@ class VoiceCueSpeaker @Inject constructor(
                     tone = voiceTone,
                     baseSpeechRate = cleanRate,
                 )
+                ttsEngine.setVolume(cleanVolume)
                 ttsEngine.speakSegments(validSegments, utteranceId)
             } catch (_: Exception) {
                 if (utteranceGen == gen && activeUtteranceId == utteranceId) {
@@ -622,10 +777,7 @@ class VoiceCueSpeaker @Inject constructor(
             }
             if (!queued && utteranceGen == gen && activeUtteranceId == utteranceId) {
                 activeUtteranceId = null
-                if (hasAudioFocus) {
-                    hasAudioFocus = false
-                    audioFocusController.abandonFocus()
-                }
+                releaseFocusLocked()
             }
             return queued
         }
@@ -634,6 +786,8 @@ class VoiceCueSpeaker @Inject constructor(
     private fun tryPlayVoicePackSteps(
         steps: List<VoicePlaybackStep>,
         packId: String,
+        cueVolume: Float = UserSettings.DEFAULT_CUE_VOLUME,
+        musicBehavior: CueMusicBehavior = CueMusicBehavior.PAUSE_MUSIC,
     ): Boolean {
         val pack = voicePackLookup.getPack(packId) ?: return false
         val fileSteps = ArrayList<ClipPlaybackFileStep>(steps.size)
@@ -651,6 +805,7 @@ class VoiceCueSpeaker @Inject constructor(
             }
         }
         if (fileSteps.none { it.file != null }) return false
+        val cleanVolume = UserSettingsMapper.sanitizeCueVolume(cueVolume)
 
         synchronized(lock) {
             if (isShutdown || _isMuted.value) return true // muted/shutdown suppresses fallback too
@@ -659,12 +814,10 @@ class VoiceCueSpeaker @Inject constructor(
             val utteranceId = "$UTTERANCE_PREFIX$gen"
             activeUtteranceId = utteranceId
             runCatching { ttsEngine.stop() }
-            if (!hasAudioFocus) {
-                hasAudioFocus = audioFocusController.requestTransientDuckFocus()
-            }
+            acquireFocusForBehaviorLocked(musicBehavior)
 
             val started = try {
-                voiceClipPlayer.playSteps(fileSteps, utteranceId, utteranceListener)
+                voiceClipPlayer.playSteps(fileSteps, utteranceId, utteranceListener, cleanVolume)
             } catch (_: Exception) {
                 if (utteranceGen == gen && activeUtteranceId == utteranceId) {
                     runCatching { voiceClipPlayer.stop() }
@@ -673,10 +826,7 @@ class VoiceCueSpeaker @Inject constructor(
             }
             if (!started && utteranceGen == gen && activeUtteranceId == utteranceId) {
                 activeUtteranceId = null
-                if (hasAudioFocus) {
-                    hasAudioFocus = false
-                    audioFocusController.abandonFocus()
-                }
+                releaseFocusLocked()
             }
             return started
         }
@@ -696,7 +846,13 @@ class VoiceCueSpeaker @Inject constructor(
             val planned = pack?.let {
                 VoiceClipSequencePlanner.planAnnouncement(announcement, clean, it.availableClipKeys)
             }
-            if (planned != null && tryPlayVoicePackSteps(planned, packId)) {
+            if (planned != null && tryPlayVoicePackSteps(
+                    steps = planned,
+                    packId = packId,
+                    cueVolume = clean.cueVolume,
+                    musicBehavior = clean.cueMusicBehavior,
+                )
+            ) {
                 return segments
             }
         }
@@ -706,6 +862,8 @@ class VoiceCueSpeaker @Inject constructor(
             speechRate = clean.cueSpeechRate,
             voiceGender = clean.cueVoiceGender,
             voiceTone = clean.cueVoiceTone,
+            cueVolume = clean.cueVolume,
+            musicBehavior = clean.cueMusicBehavior,
         )
         return segments
     }
@@ -724,7 +882,13 @@ class VoiceCueSpeaker @Inject constructor(
             val planned = pack?.let {
                 VoiceClipSequencePlanner.planRunEvent(event, clean, it.availableClipKeys)
             }
-            if (planned != null && tryPlayVoicePackSteps(planned, packId)) {
+            if (planned != null && tryPlayVoicePackSteps(
+                    steps = planned,
+                    packId = packId,
+                    cueVolume = clean.cueVolume,
+                    musicBehavior = clean.cueMusicBehavior,
+                )
+            ) {
                 return phrase
             }
         }
@@ -734,6 +898,8 @@ class VoiceCueSpeaker @Inject constructor(
             speechRate = clean.cueSpeechRate,
             voiceGender = clean.cueVoiceGender,
             voiceTone = clean.cueVoiceTone,
+            cueVolume = clean.cueVolume,
+            musicBehavior = clean.cueMusicBehavior,
         )
         return phrase
     }
@@ -756,6 +922,8 @@ class VoiceCueSpeaker @Inject constructor(
             speechRate = clean.cueSpeechRate,
             voiceGender = clean.cueVoiceGender,
             voiceTone = clean.cueVoiceTone,
+            cueVolume = clean.cueVolume,
+            musicBehavior = clean.cueMusicBehavior,
         )
         return fallback
     }
@@ -789,10 +957,31 @@ class VoiceCueSpeaker @Inject constructor(
             runCatching { voiceClipPlayer.shutdown() }
             runCatching { ttsEngine.stop() }
             runCatching { ttsEngine.shutdown() }
-            if (hasAudioFocus) {
-                hasAudioFocus = false
-                audioFocusController.abandonFocus()
-            }
+            releaseFocusLocked()
+        }
+    }
+
+    private fun acquireFocusForBehaviorLocked(behavior: CueMusicBehavior) {
+        if (behavior == CueMusicBehavior.MIX) {
+            releaseFocusLocked()
+            return
+        }
+        if (hasAudioFocus && activeFocusBehavior == behavior) {
+            return
+        }
+        if (hasAudioFocus) {
+            releaseFocusLocked()
+        }
+        val granted = runCatching { audioFocusController.requestFocus(behavior) }.getOrDefault(false)
+        hasAudioFocus = granted
+        activeFocusBehavior = if (granted) behavior else null
+    }
+
+    private fun releaseFocusLocked() {
+        if (hasAudioFocus) {
+            hasAudioFocus = false
+            activeFocusBehavior = null
+            runCatching { audioFocusController.abandonFocus() }
         }
     }
 
@@ -803,10 +992,7 @@ class VoiceCueSpeaker @Inject constructor(
                 return
             }
             activeUtteranceId = null
-            if (hasAudioFocus) {
-                hasAudioFocus = false
-                audioFocusController.abandonFocus()
-            }
+            releaseFocusLocked()
         }
     }
 
@@ -824,10 +1010,7 @@ class VoiceCueSpeaker @Inject constructor(
             activeUtteranceId = null
             runCatching { voiceClipPlayer.stop() }
             runCatching { ttsEngine.stop() }
-            if (hasAudioFocus) {
-                hasAudioFocus = false
-                audioFocusController.abandonFocus()
-            }
+            releaseFocusLocked()
         }
     }
 

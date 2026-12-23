@@ -18,6 +18,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.robinworld.runtracker.data.audio.VoicePackRepository
+import com.robinworld.runtracker.data.prefs.CueMusicBehavior
 import com.robinworld.runtracker.data.prefs.CueTriggerMode
 import com.robinworld.runtracker.data.prefs.DistanceUnit
 import com.robinworld.runtracker.data.prefs.UserSettingsRepository
@@ -67,6 +68,7 @@ class AudioCueSettingsTest {
         val spoken = ArrayList<String>()
         val spokenSegments = ArrayList<List<CueSpeechSegment>>()
         var lastRate: Float? = null
+        var lastCueVolume: Float? = null
         var lastVoiceGender: VoiceGender? = null
         var lastVoiceTone: VoiceTone? = null
 
@@ -76,6 +78,10 @@ class AudioCueSettingsTest {
 
         override fun setSpeechRate(rate: Float) {
             lastRate = rate
+        }
+
+        override fun setVolume(cueVolume: Float) {
+            lastCueVolume = cueVolume
         }
 
         override fun applyVoiceProfile(
@@ -106,13 +112,19 @@ class AudioCueSettingsTest {
     }
 
     private class NoopFocusController : AudioFocusController {
+        val requestedBehaviors = ArrayList<CueMusicBehavior>()
         override fun requestTransientDuckFocus(): Boolean = true
+        override fun requestFocus(behavior: CueMusicBehavior): Boolean {
+            requestedBehaviors.add(behavior)
+            return true
+        }
         override fun abandonFocus() = Unit
     }
 
     private lateinit var dataStoreScope: CoroutineScope
     private lateinit var repo: UserSettingsRepository
     private lateinit var fakeTts: FakeTtsEngine
+    private lateinit var focusController: NoopFocusController
     private lateinit var speaker: VoiceCueSpeaker
     private lateinit var viewModelStore: ViewModelStore
     private lateinit var viewModel: AudioCueSettingsViewModel
@@ -131,7 +143,8 @@ class AudioCueSettingsTest {
         repo = UserSettingsRepository(dataStore)
         voicePackRepo = VoicePackRepository(tempFolder.newFolder("voice_packs"), repo)
         fakeTts = FakeTtsEngine()
-        speaker = VoiceCueSpeaker(fakeTts, NoopFocusController())
+        focusController = NoopFocusController()
+        speaker = VoiceCueSpeaker(fakeTts, focusController)
         viewModelStore = ViewModelStore()
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
@@ -170,6 +183,8 @@ class AudioCueSettingsTest {
                         onSpeakElevationGainChanged = viewModel::setCueSpeakElevationGain,
                         onSpeakRunEventsChanged = viewModel::setCueSpeakRunEvents,
                         onSpeechRateChanged = viewModel::setCueSpeechRate,
+                        onCueVolumeChanged = viewModel::setCueVolume,
+                        onMusicBehaviorSelected = viewModel::setCueMusicBehavior,
                         onVoiceGenderSelected = viewModel::setCueVoiceGender,
                         onVoiceToneSelected = viewModel::setCueVoiceTone,
                         onWarmupRampEnabledChanged = viewModel::setCueWarmupRampEnabled,
@@ -279,14 +294,53 @@ class AudioCueSettingsTest {
             viewModel.uiState.value.settingsOrNull?.distanceUnit == DistanceUnit.KM
         }
 
-        // Test Cue button speaks formatted segments with selected voice gender/tone and displays preview card
+        // Cue Volume & Boost default label ("150% (+6 dB boost)") and music behavior chips
+        composeRule.onNodeWithTag("cue_volume_value").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("150% (+6 dB boost)").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("cue_volume_slider").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Pauses music or podcasts during cues, then resumes automatically.").performScrollTo().assertIsDisplayed()
+        assertEquals("80%", formatCueVolumeLabel(0.8f))
+        assertEquals("100%", formatCueVolumeLabel(1.0f))
+        assertEquals("110% (+1.2 dB boost)", formatCueVolumeLabel(1.1f))
+        assertEquals("200% (+12 dB boost)", formatCueVolumeLabel(2.0f))
+
+        viewModel.setCueVolume(1.8f)
+        composeRule.waitUntil(3_000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            viewModel.uiState.value.settingsOrNull?.cueVolume == 1.8f
+        }
+        assertEquals(1.8f, runBlocking { repo.settings.first().cueVolume }, 0.0f)
+        composeRule.onNodeWithText("180% (+9.6 dB boost)").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("cue_music_behavior_duck_music").performScrollTo().performClick()
+        composeRule.waitUntil(3_000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            viewModel.uiState.value.settingsOrNull?.cueMusicBehavior == CueMusicBehavior.DUCK_MUSIC
+        }
+        assertEquals(CueMusicBehavior.DUCK_MUSIC, runBlocking { repo.settings.first().cueMusicBehavior })
+        composeRule.onNodeWithText("Temporarily lowers music volume while cues play.").performScrollTo().assertIsDisplayed()
+
+        // Test Cue button speaks formatted segments with selected voice gender/tone, cueVolume, and musicBehavior
         composeRule.onNodeWithTag("cue_test_button").performScrollTo().performClick()
         composeRule.onNodeWithTag("cue_test_preview_card").performScrollTo().assertIsDisplayed()
         assertTrue(fakeTts.spoken.isNotEmpty())
         assertTrue(fakeTts.spoken.last().contains("Current pace:"))
         assertEquals(VoiceGender.FEMALE, fakeTts.lastVoiceGender)
         assertEquals(VoiceTone.DEEP_COACH, fakeTts.lastVoiceTone)
+        assertEquals(1.8f, fakeTts.lastCueVolume!!, 0.0f)
+        assertEquals(CueMusicBehavior.DUCK_MUSIC, focusController.requestedBehaviors.last())
         assertEquals(350L, fakeTts.spokenSegments.last().first().pauseAfterMs)
+
+        // Switching to Mix updates helper subtitle and persists
+        composeRule.onNodeWithTag("cue_music_behavior_mix").performScrollTo().performClick()
+        composeRule.waitUntil(3_000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            viewModel.uiState.value.settingsOrNull?.cueMusicBehavior == CueMusicBehavior.MIX
+        }
+        composeRule.onNodeWithText("Plays cues over music without requesting audio focus.").performScrollTo().assertIsDisplayed()
+        val requestsBeforeMixTest = focusController.requestedBehaviors.size
+        composeRule.onNodeWithTag("cue_test_button").performScrollTo().performClick()
+        assertEquals(requestsBeforeMixTest, focusController.requestedBehaviors.size)
 
         // Master switch OFF disables and persists
         composeRule.onNodeWithTag("audio_cue_master_switch").performScrollTo().performClick()

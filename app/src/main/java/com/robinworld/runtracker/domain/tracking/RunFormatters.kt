@@ -79,7 +79,13 @@ object RunFormatters {
             return "Audio: Off"
         }
         return when (settings.cueTriggerMode) {
-            CueTriggerMode.DISTANCE -> "Audio: Every ${settings.cueDistanceIntervalMeters} m"
+            CueTriggerMode.DISTANCE -> {
+                if (settings.cueWarmupRampEnabled && settings.cueDistanceIntervalMeters > 100) {
+                    "0.1–0.5k ramp · every ${settings.cueDistanceIntervalMeters}m"
+                } else {
+                    "Audio: Every ${settings.cueDistanceIntervalMeters} m"
+                }
+            }
             CueTriggerMode.TIME -> "Audio: Every ${settings.cueTimeIntervalSeconds} s"
             CueTriggerMode.OFF -> "Audio: Off"
         }
