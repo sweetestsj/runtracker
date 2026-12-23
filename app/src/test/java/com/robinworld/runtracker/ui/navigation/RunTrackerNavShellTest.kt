@@ -9,6 +9,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.navigation.compose.rememberNavController
 import com.robinworld.runtracker.BuildConfig
 import com.robinworld.runtracker.ui.theme.RunTrackerTheme
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -79,6 +80,10 @@ class RunTrackerNavShellTest {
         composeRule.onNodeWithTag(TopLevelDestination.MORE.screenTestTag).assertIsDisplayed()
 
         // More screen footer exposes app version and BuildConfig.BUILD_SHA
+        assertTrue(
+            "Expected monotonic BuildConfig.VERSION_CODE >= 2, got ${BuildConfig.VERSION_CODE}",
+            BuildConfig.VERSION_CODE >= 2,
+        )
         composeRule.onNodeWithTag("more_build_version_footer")
             .performScrollTo()
             .assertIsDisplayed()

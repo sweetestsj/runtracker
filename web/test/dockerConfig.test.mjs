@@ -133,3 +133,45 @@ test('Companion Web default port matches deterministic sha256("runtracker") hash
     assert.match(webDockerfile, /^EXPOSE\s+4475\s*$/m);
     assert.match(webDockerfile, /process\.env\.PORT\s*\|\|\s*4475/);
 });
+
+test('app/debug.keystore is committed, .gitignore allowlists only app/debug.keystore, and Gradle/CI wire fixed signing and monotonic versionCode', async () => {
+    const keystoreStat = await fs.stat(path.join(REPO_ROOT, 'app/debug.keystore'));
+    assert.ok(keystoreStat.isFile(), 'app/debug.keystore must be a regular file');
+    assert.ok(keystoreStat.size > 0, 'app/debug.keystore must be non-empty');
+
+    const gitignore = await fs.readFile(path.join(REPO_ROOT, '.gitignore'), 'utf8');
+    const gitignoreLines = gitignore.split(/\r?\n/).map((line) => line.trim());
+    const jksIdx = gitignoreLines.indexOf('*.jks');
+    const keystoreIdx = gitignoreLines.indexOf('*.keystore');
+    const allowlistIdx = gitignoreLines.indexOf('!app/debug.keystore');
+    assert.ok(jksIdx >= 0, '.gitignore must continue ignoring *.jks');
+    assert.ok(keystoreIdx >= 0, '.gitignore must continue ignoring *.keystore');
+    assert.ok(
+        allowlistIdx > keystoreIdx,
+        '.gitignore must place !app/debug.keystore after *.keystore so only app/debug.keystore is tracked',
+    );
+
+    const gradle = await fs.readFile(path.join(REPO_ROOT, 'app/build.gradle.kts'), 'utf8');
+    assert.match(gradle, /storeFile\s*=\s*file\("debug\.keystore"\)/);
+    assert.match(gradle, /storePassword\s*=\s*"android"/);
+    assert.match(gradle, /keyAlias\s*=\s*"androiddebugkey"/);
+    assert.match(gradle, /keyPassword\s*=\s*"android"/);
+    assert.match(gradle, /signingConfig\s*=\s*signingConfigs\.getByName\("debug"\)/);
+    assert.match(gradle, /"git",\s*"rev-list",\s*"--count",\s*"HEAD"/);
+    assert.match(gradle, /GITHUB_RUN_NUMBER/);
+    assert.match(gradle, /\.coerceAtLeast\(2\)/);
+    assert.match(gradle, /versionCode\s*=\s*appVersionCode\b/);
+    assert.equal(
+        /^\s*versionCode\s*=\s*1\s*$/m.test(gradle),
+        false,
+        'app/build.gradle.kts must not hardcode versionCode = 1',
+    );
+
+    const ci = await fs.readFile(path.join(REPO_ROOT, '.github/workflows/ci.yml'), 'utf8');
+    assert.match(
+        ci,
+        /uses:\s*actions\/checkout@v4\r?\n\s+with:\r?\n\s+fetch-depth:\s*0\b/,
+        '.github/workflows/ci.yml must checkout full history (fetch-depth: 0) for deterministic versionCode',
+    );
+});
+
