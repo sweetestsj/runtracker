@@ -57,7 +57,6 @@ object WebMercatorProjection {
     private const val MAX_SCALE_FACTOR: Double = 2.0
     private const val EPSILON_SPAN: Double = 1e-10
     private const val BOUNDARY_EPSILON: Double = 1e-9
-    private val CARTO_SUBDOMAINS: CharArray = charArrayOf('a', 'b', 'c', 'd')
 
     /**
      * Converts `(lat, lon)` to global Web Mercator pixel coordinates at [zoom].
@@ -296,23 +295,19 @@ object WebMercatorProjection {
     }
 
     /**
-     * Deterministic CARTO basemap tile URL (`dark_all` for [MapTileStyle.DARK],
-     * `rastertiles/voyager` for [MapTileStyle.LIGHT]).
+     * Zero-key OpenStreetMap raster tile URL (`https://tile.openstreetmap.org/{z}/{x}/{y}.png`).
+     * Both [MapTileStyle.DARK] and [MapTileStyle.LIGHT] use OpenStreetMap tiles; dark-mode
+     * rendering applies a client-side [ColorFilter] in the UI layer.
      */
     fun tileUrl(key: MapTileKey): String {
-        val sub = CARTO_SUBDOMAINS[Math.floorMod(key.x + key.y, CARTO_SUBDOMAINS.size)]
-        val layer = when (key.style) {
-            MapTileStyle.DARK -> "dark_all"
-            MapTileStyle.LIGHT -> "rastertiles/voyager"
-        }
-        return "https://$sub.basemaps.cartocdn.com/$layer/${key.zoom}/${key.x}/${key.y}.png"
+        return "https://tile.openstreetmap.org/${key.zoom}/${key.x}/${key.y}.png"
     }
 
     /**
-     * OpenStreetMap fallback tile URL used when primary CARTO tile fetch fails.
+     * Secondary OpenStreetMap mirror URL used when primary tile fetch fails.
      */
     fun fallbackTileUrl(key: MapTileKey): String {
-        return "https://tile.openstreetmap.org/${key.zoom}/${key.x}/${key.y}.png"
+        return "https://tile.openstreetmap.de/${key.zoom}/${key.x}/${key.y}.png"
     }
 
     private fun worldSizePx(zoom: Int): Double = TILE_SIZE * (1L shl zoom).toDouble()

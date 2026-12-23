@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Start pulse halo inside the 66dp safe zone -->
+    <path
+        android:fillAlpha="0.30"
+        android:fillColor="#FF34D399"
+        android:pathData="M34,64 A6,6 0 1,0 34,76 A6,6 0 1,0 34,64 Z" />
+
+    <!-- Primary mint-emerald running route curve -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M34,70 C40,71 43,62 49,55 C54,49 58,57 66,47"
+        android:strokeColor="#FF34D399"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="5.2" />
+
+    <!-- Crisp white route highlight -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M34,70 C40,71 43,62 49,55 C54,49 58,57 66,47"
+        android:strokeColor="#FFF8FAFC"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.8" />
+
+    <!-- Start pulse dot -->
+    <path
+        android:fillColor="#FFF8FAFC"
+        android:pathData="M34,66.6 A3.4,3.4 0 1,0 34,73.4 A3.4,3.4 0 1,0 34,66.6 Z" />
+    <path
+        android:fillColor="#FF34D399"
+        android:pathData="M34,68.4 A1.6,1.6 0 1,0 34,71.6 A1.6,1.6 0 1,0 34,68.4 Z" />
+
+    <!-- GPS waypoint pin -->
+    <path
+        android:fillColor="#FFF8FAFC"
+        android:pathData="M66,27 C61.03,27 57,31.03 57,36 C57,41.8 66,48.5 66,48.5 C66,48.5 75,41.8 75,36 C75,31.03 70.97,27 66,27 Z" />
+    <path
+        android:fillColor="#FF34D399"
+        android:pathData="M66,32.2 A3.8,3.8 0 1,0 66,39.8 A3.8,3.8 0 1,0 66,32.2 Z" />
+</vector>

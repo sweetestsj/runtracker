@@ -141,8 +141,8 @@ class HttpMapTileLoaderTest {
         assertSame(first, loader1.loadTile(key))
         assertEquals(1, requestCount.get())
 
-        // Disk file persisted at expected location with zero leftover temp files
-        val expectedFile = File(cacheDir, "map_tiles/dark/14_2620_6332.png")
+        // Disk file persisted at expected osm_v2 location with zero leftover temp files
+        val expectedFile = File(cacheDir, "map_tiles/osm_v2/14_2620_6332.png")
         assertTrue("Expected cached tile at ${expectedFile.path}", expectedFile.isFile)
         val leftoverTemps = expectedFile.parentFile!!.listFiles().orEmpty().filter { it.extension == "tmp" }
         assertTrue("Unexpected temp files: $leftoverTemps", leftoverTemps.isEmpty())
@@ -188,7 +188,7 @@ class HttpMapTileLoaderTest {
         assertEquals(2, requestCount.get())
         assertTrue(requestedPaths.any { it.startsWith("/primary/") })
         assertTrue(requestedPaths.any { it.startsWith("/fallback/") })
-        assertTrue(File(cacheDir, "map_tiles/light/12_100_200.png").isFile)
+        assertTrue(File(cacheDir, "map_tiles/osm_v2/12_100_200.png").isFile)
     }
 
     @Test
@@ -210,20 +210,20 @@ class HttpMapTileLoaderTest {
         handler.set { HttpReply(404, contentType = "text/plain", body = "missing".toByteArray()) }
         val k404 = MapTileKey(MapTileStyle.DARK, zoom = 10, x = 1, y = 1)
         assertNull(loader.loadTile(k404))
-        assertFalse(File(cacheDir, "map_tiles/dark/10_1_1.png").exists())
+        assertFalse(File(cacheDir, "map_tiles/osm_v2/10_1_1.png").exists())
 
         // Corrupt non-PNG bytes with HTTP 200
         handler.set { HttpReply(200, contentType = "image/png", body = "<html>not a png at all</html>".toByteArray()) }
         val kCorrupt = MapTileKey(MapTileStyle.DARK, zoom = 10, x = 2, y = 1)
         assertNull(loader.loadTile(kCorrupt))
-        assertFalse(File(cacheDir, "map_tiles/dark/10_2_1.png").exists())
+        assertFalse(File(cacheDir, "map_tiles/osm_v2/10_2_1.png").exists())
 
         // Oversized response (> maxTileBytes)
         val oversized = validPng + ByteArray(512)
         handler.set { HttpReply(200, body = oversized) }
         val kBig = MapTileKey(MapTileStyle.DARK, zoom = 10, x = 3, y = 1)
         assertNull(loader.loadTile(kBig))
-        assertFalse(File(cacheDir, "map_tiles/dark/10_3_1.png").exists())
+        assertFalse(File(cacheDir, "map_tiles/osm_v2/10_3_1.png").exists())
 
         // Read timeout
         val timeoutGate = CountDownLatch(1)
@@ -290,13 +290,13 @@ class HttpMapTileLoaderTest {
         val k3 = MapTileKey(MapTileStyle.DARK, zoom = 10, x = 3, y = 1)
 
         assertNotNull(loader.loadTile(k1))
-        File(cacheDir, "map_tiles/dark/10_1_1.png").setLastModified(1_000L)
+        File(cacheDir, "map_tiles/osm_v2/10_1_1.png").setLastModified(1_000L)
 
         assertNotNull(loader.loadTile(k2))
-        File(cacheDir, "map_tiles/dark/10_2_1.png").setLastModified(2_000L)
+        File(cacheDir, "map_tiles/osm_v2/10_2_1.png").setLastModified(2_000L)
 
         assertNotNull(loader.loadTile(k3))
-        val remaining = File(cacheDir, "map_tiles/dark").listFiles().orEmpty()
+        val remaining = File(cacheDir, "map_tiles/osm_v2").listFiles().orEmpty()
             .filter { it.extension == "png" }
             .map { it.name }
             .toSet()
@@ -343,7 +343,7 @@ class HttpMapTileLoaderTest {
     @Test
     fun `corrupt and oversized disk cache files are deleted and re-fetched when online`() = runBlocking {
         val cacheDir = tempFolder.newFolder("corrupt_disk_cache")
-        val styleDir = File(cacheDir, "map_tiles/dark").apply { mkdirs() }
+        val styleDir = File(cacheDir, "map_tiles/osm_v2").apply { mkdirs() }
 
         // 1. Corrupt PNG on disk while online -> deleted & re-fetched
         val onlineKey = MapTileKey(MapTileStyle.DARK, zoom = 11, x = 10, y = 20)
@@ -413,13 +413,51 @@ class HttpMapTileLoaderTest {
             HttpReply(301, contentType = "text/plain", body = ByteArray(0), location = "file:///etc/passwd")
         }
         assertNull(loader.loadTile(MapTileKey(MapTileStyle.DARK, zoom = 10, x = 1, y = 2)))
-        assertFalse(File(cacheDir, "map_tiles/dark/10_1_2.png").exists())
+        assertFalse(File(cacheDir, "map_tiles/osm_v2/10_1_2.png").exists())
 
         handler.set {
             HttpReply(302, contentType = "text/plain", body = ByteArray(0), location = "file:///etc/passwd")
         }
         assertNull(loader.loadTile(MapTileKey(MapTileStyle.DARK, zoom = 10, x = 2, y = 2)))
-        assertFalse(File(cacheDir, "map_tiles/dark/10_2_2.png").exists())
+        assertFalse(File(cacheDir, "map_tiles/osm_v2/10_2_2.png").exists())
+    }
+
+    @Test
+    fun `DARK and LIGHT share osm_v2 disk cache and bypass legacy dark or light directories`() = runBlocking {
+        val cacheDir = tempFolder.newFolder("osm_v2_shared_cache")
+        val legacyDarkFile = File(cacheDir, "map_tiles/dark/14_2620_6332.png").apply {
+            parentFile!!.mkdirs()
+            writeBytes(validPng)
+        }
+        val legacyLightFile = File(cacheDir, "map_tiles/light/14_2620_6332.png").apply {
+            parentFile!!.mkdirs()
+            writeBytes(validPng)
+        }
+        assertTrue(legacyDarkFile.isFile)
+        assertTrue(legacyLightFile.isFile)
+
+        val darkKey = MapTileKey(MapTileStyle.DARK, zoom = 14, x = 2620, y = 6332)
+        val lightKey = MapTileKey(MapTileStyle.LIGHT, zoom = 14, x = 2620, y = 6332)
+
+        val loader1 = HttpMapTileLoader(
+            cacheDir = cacheDir,
+            baseUrlProvider = { listOf("${serverBase()}/osm/${it.zoom}/${it.x}/${it.y}.png") },
+        )
+
+        // Legacy CARTO directories are ignored, so first load hits network and writes osm_v2
+        assertNotNull(loader1.loadTile(darkKey))
+        assertEquals(1, requestCount.get())
+        assertTrue(File(cacheDir, "map_tiles/osm_v2/14_2620_6332.png").isFile)
+
+        // Shut down network and verify LIGHT style reuses the shared osm_v2 tile offline
+        running.set(false)
+        serverSocket.close()
+        val offlineLoader = HttpMapTileLoader(
+            cacheDir = cacheDir,
+            baseUrlProvider = { listOf("http://127.0.0.1:1/unreachable.png") },
+        )
+        assertNotNull(offlineLoader.loadTile(lightKey))
+        assertEquals(1, requestCount.get())
     }
 
     private companion object {

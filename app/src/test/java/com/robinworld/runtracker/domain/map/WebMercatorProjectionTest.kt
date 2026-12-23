@@ -258,26 +258,27 @@ class WebMercatorProjectionTest {
     }
 
     @Test
-    fun `tile URLs use deterministic CARTO subdomains layers and OSM fallback`() {
-        val k0 = MapTileKey(MapTileStyle.DARK, zoom = 14, x = 2620, y = 6332) // sum mod 4 = 0 -> a
-        val k1 = MapTileKey(MapTileStyle.LIGHT, zoom = 14, x = 2621, y = 6332) // sum mod 4 = 1 -> b
-        val k2 = MapTileKey(MapTileStyle.DARK, zoom = 14, x = 2622, y = 6332) // sum mod 4 = 2 -> c
-        val k3 = MapTileKey(MapTileStyle.LIGHT, zoom = 14, x = 2623, y = 6332) // sum mod 4 = 3 -> d
+    fun `tile URLs use zero-key OpenStreetMap primary and mirror fallback for both styles`() {
+        val k0 = MapTileKey(MapTileStyle.DARK, zoom = 14, x = 2620, y = 6332)
+        val k1 = MapTileKey(MapTileStyle.LIGHT, zoom = 14, x = 2621, y = 6332)
+        val k2 = MapTileKey(MapTileStyle.DARK, zoom = 14, x = 2622, y = 6332)
+        val k3 = MapTileKey(MapTileStyle.LIGHT, zoom = 14, x = 2623, y = 6332)
 
-        assertEquals("https://a.basemaps.cartocdn.com/dark_all/14/2620/6332.png", WebMercatorProjection.tileUrl(k0))
+        assertEquals("https://tile.openstreetmap.org/14/2620/6332.png", WebMercatorProjection.tileUrl(k0))
+        assertEquals("https://tile.openstreetmap.org/14/2621/6332.png", WebMercatorProjection.tileUrl(k1))
+        assertEquals("https://tile.openstreetmap.org/14/2622/6332.png", WebMercatorProjection.tileUrl(k2))
+        assertEquals("https://tile.openstreetmap.org/14/2623/6332.png", WebMercatorProjection.tileUrl(k3))
         assertEquals(
-            "https://b.basemaps.cartocdn.com/rastertiles/voyager/14/2621/6332.png",
-            WebMercatorProjection.tileUrl(k1),
-        )
-        assertEquals("https://c.basemaps.cartocdn.com/dark_all/14/2622/6332.png", WebMercatorProjection.tileUrl(k2))
-        assertEquals(
-            "https://d.basemaps.cartocdn.com/rastertiles/voyager/14/2623/6332.png",
-            WebMercatorProjection.tileUrl(k3),
+            WebMercatorProjection.tileUrl(k0),
+            WebMercatorProjection.tileUrl(k0.copy(style = MapTileStyle.LIGHT)),
         )
         assertEquals(
-            "https://tile.openstreetmap.org/14/2620/6332.png",
+            "https://tile.openstreetmap.de/14/2620/6332.png",
             WebMercatorProjection.fallbackTileUrl(k0),
         )
+        assertFalse(WebMercatorProjection.tileUrl(k0).contains("cartocdn.com"))
+        assertFalse(WebMercatorProjection.tileUrl(k1).contains("cartocdn.com"))
+        assertFalse(WebMercatorProjection.fallbackTileUrl(k0).contains("cartocdn.com"))
 
         assertTrue(WebMercatorProjection.isValidTileKey(k0))
         assertFalse(WebMercatorProjection.isValidTileKey(MapTileKey(MapTileStyle.DARK, zoom = -1, x = 0, y = 0)))

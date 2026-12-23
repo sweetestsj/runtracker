@@ -29,6 +29,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -69,7 +71,19 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 
 private const val MAX_CONCURRENT_TILE_FETCHES: Int = 6
-internal const val MAP_ATTRIBUTION_TEXT: String = "© OpenStreetMap · CARTO"
+internal const val MAP_ATTRIBUTION_TEXT: String = "© OpenStreetMap"
+
+// Invert + cool-slate dim for dark mode OSM readability
+internal val DarkMapColorFilter: ColorFilter = ColorFilter.colorMatrix(
+    ColorMatrix(
+        floatArrayOf(
+            -0.82f, 0f, 0f, 0f, 225f,
+            0f, -0.82f, 0f, 0f, 232f,
+            0f, 0f, -0.78f, 0f, 238f,
+            0f, 0f, 0f, 1f, 0f,
+        ),
+    ),
+)
 
 data class ProjectedRouteGeometry(
     val segments: List<List<Offset>>,
@@ -482,6 +496,7 @@ private fun rememberMapTiles(
 private fun DrawScope.drawMapTiles(
     tiles: List<TileDrawSpec>,
     loadedTiles: Map<MapTileKey, ImageBitmap>,
+    colorFilter: ColorFilter? = null,
 ) {
     if (tiles.isEmpty() || loadedTiles.isEmpty()) return
     clipRect {
@@ -498,6 +513,7 @@ private fun DrawScope.drawMapTiles(
                     width = (right - left).coerceAtLeast(1),
                     height = (bottom - top).coerceAtLeast(1),
                 ),
+                colorFilter = colorFilter,
             )
         }
     }
@@ -632,7 +648,11 @@ fun RouteMapCanvas(
                 viewport.widthPx == size.width &&
                 viewport.heightPx == size.height
             ) {
-                drawMapTiles(tiles = tiles, loadedTiles = loadedTiles)
+                drawMapTiles(
+                    tiles = tiles,
+                    loadedTiles = loadedTiles,
+                    colorFilter = if (tileStyle == MapTileStyle.DARK) DarkMapColorFilter else null,
+                )
                 viewport
             } else if (allCoords.isNotEmpty()) {
                 WebMercatorProjection.computeFitViewport(
@@ -972,7 +992,11 @@ fun PaceColoredRouteMapCanvas(
                 viewport.widthPx == size.width &&
                 viewport.heightPx == size.height
             ) {
-                drawMapTiles(tiles = tiles, loadedTiles = loadedTiles)
+                drawMapTiles(
+                    tiles = tiles,
+                    loadedTiles = loadedTiles,
+                    colorFilter = if (tileStyle == MapTileStyle.DARK) DarkMapColorFilter else null,
+                )
                 viewport
             } else if (allCoords.isNotEmpty()) {
                 WebMercatorProjection.computeFitViewport(
