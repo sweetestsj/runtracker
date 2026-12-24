@@ -952,6 +952,7 @@ class RunTrackingController @Inject constructor(
                 trackPoints = summary.trackPoints,
                 intervalMeters = SplitCalculator.DEFAULT_INTERVAL_METERS,
                 avgPaceSecPerKm = summary.avgPaceSecPerKm,
+                totalMovingTimeMs = summary.movingTimeMs,
             ),
             weatherState = weatherState,
             runBearingDeg = computeRunBearing(summary),

@@ -911,4 +911,33 @@ class RunTrackingControllerIntegrationTest {
                 concurrentScope.cancel()
             }
         }
+
+    @Test
+    fun `finishRun drops ghost trailing 500m split and reconciles final Total to movingTimeMs`() = runTest {
+        controller.startNewRun()
+        controller.onLocationFix(RawGpsFix(clock.currentMs, latAtNorth(0.0), baseLon, accuracyMeters = 4f, reportedSpeedMps = 4f))
+        clock.currentMs += 125_000L
+        controller.onLocationFix(RawGpsFix(clock.currentMs, latAtNorth(500.0), baseLon, accuracyMeters = 4f, reportedSpeedMps = 4f))
+        clock.currentMs += 125_000L
+        controller.onLocationFix(RawGpsFix(clock.currentMs, latAtNorth(1_000.0), baseLon, accuracyMeters = 4f, reportedSpeedMps = 4f))
+        clock.currentMs += 125_000L
+        controller.onLocationFix(RawGpsFix(clock.currentMs, latAtNorth(1_500.0), baseLon, accuracyMeters = 4f, reportedSpeedMps = 4f))
+        // Small 2m trailing fix right past 1500m + 2s moving tick before pressing Finish
+        clock.currentMs += 500L
+        controller.onLocationFix(RawGpsFix(clock.currentMs, latAtNorth(1_502.0), baseLon, accuracyMeters = 4f, reportedSpeedMps = 4f))
+        clock.currentMs += 2_000L
+        controller.onTick()
+
+        controller.finishRun()
+        val summary = controller.liveState.value.postRunSummary!!
+        assertEquals(3, summary.intervalSplits500m.size)
+        val last = summary.intervalSplits500m.last()
+        assertEquals(1_500.0, last.endDistanceMeters, 1e-6)
+        assertEquals(false, last.isPartial)
+        assertEquals(summary.movingTimeMs, last.cumulativeDurationMs)
+        assertTrue(last.durationMs > 125_000L)
+        assertEquals(summary.movingTimeMs, summary.intervalSplits500m.sumOf { it.durationMs })
+
+        controller.discardCurrentRun()
+    }
 }

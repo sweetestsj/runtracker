@@ -94,7 +94,7 @@ fun IntervalSplitsTableContent(
                 text = "Dist",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(0.75f),
+                modifier = Modifier.weight(0.9f),
             )
             Text(
                 text = "Pace",
@@ -151,13 +151,16 @@ fun IntervalSplitsTableContent(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = UnitFormatter.formatIntervalDistance(split.endDistanceMeters),
+                    text = UnitFormatter.formatIntervalDistance(
+                        endDistanceMeters = split.endDistanceMeters,
+                        isPartial = split.isPartial,
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
-                        .weight(0.75f)
+                        .weight(0.9f)
                         .testTag("interval_split_dist_${split.intervalIndex}"),
                 )
                 Text(
@@ -175,7 +178,9 @@ fun IntervalSplitsTableContent(
                     style = MaterialTheme.typography.bodySmall,
                     textAlign = TextAlign.End,
                     maxLines = 1,
-                    modifier = Modifier.weight(0.85f),
+                    modifier = Modifier
+                        .weight(0.85f)
+                        .testTag("interval_split_split_${split.intervalIndex}"),
                 )
                 Text(
                     text = UnitFormatter.formatDurationClock(split.cumulativeDurationMs),
@@ -183,7 +188,9 @@ fun IntervalSplitsTableContent(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.End,
                     maxLines = 1,
-                    modifier = Modifier.weight(0.95f),
+                    modifier = Modifier
+                        .weight(0.95f)
+                        .testTag("interval_split_total_${split.intervalIndex}"),
                 )
                 Text(
                     text = UnitFormatter.formatPaceDelta(delta, unit),
@@ -206,7 +213,9 @@ fun IntervalSplitsTableContent(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.End,
                     maxLines = 1,
-                    modifier = Modifier.weight(0.9f),
+                    modifier = Modifier
+                        .weight(0.9f)
+                        .testTag("interval_split_elev_${split.intervalIndex}"),
                 )
             }
         }

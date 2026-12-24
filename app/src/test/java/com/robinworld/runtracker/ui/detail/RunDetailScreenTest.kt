@@ -203,7 +203,13 @@ class RunDetailScreenTest {
         composeRule.onNodeWithTag("detail_splits_toggle_500m").performScrollTo().assertIsSelected()
         composeRule.onNodeWithTag("detail_splits_toggle_unit").assertIsNotSelected()
         composeRule.onNodeWithTag("interval_split_row_1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("interval_split_dist_1").assertTextContains("0.5k")
+        composeRule.onNodeWithTag("interval_split_elev_1").assertTextContains("+10/-0")
         composeRule.onNodeWithTag("interval_split_row_2").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("interval_split_dist_2").assertTextContains("1.0k")
+        composeRule.onNodeWithTag("interval_split_total_2").assertTextContains("04:10")
+        composeRule.onNodeWithTag("interval_split_elev_2").assertTextContains("+0/-4")
+        composeRule.onNodeWithTag("detail_metric_moving_time").performScrollTo().assertTextContains("04:10")
         composeRule.onNodeWithTag("detail_split_row_1").assertDoesNotExist()
 
         composeRule.onNodeWithTag("detail_splits_toggle_unit").performScrollTo().performClick()

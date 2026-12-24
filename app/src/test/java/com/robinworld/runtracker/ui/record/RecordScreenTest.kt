@@ -330,7 +330,7 @@ class RecordScreenTest {
         val splits500m = listOf(
             IntervalSplit(1, 0.0, 500.0, 500.0, 122_000L, 122_000L, 244.0, -6.0, 6.0, 0.0),
             IntervalSplit(2, 500.0, 1_000.0, 500.0, 128_000L, 250_000L, 256.0, 6.0, 12.0, 4.0),
-            IntervalSplit(3, 1_000.0, 1_200.0, 200.0, 50_000L, 300_000L, 250.0, 0.0, 0.0, 8.0),
+            IntervalSplit(3, 1_000.0, 1_200.0, 200.0, 50_000L, 300_000L, 250.0, 0.0, 0.0, 8.0, isPartial = true),
         )
         val weather = WeatherSnapshot(
             temperatureC = 18.0,
@@ -395,9 +395,14 @@ class RecordScreenTest {
 
         composeRule.onNodeWithTag("interval_split_dist_1").performScrollTo().assertTextContains("0.5k")
         composeRule.onNodeWithTag("interval_split_delta_1").assertTextContains("-0:06")
+        composeRule.onNodeWithTag("interval_split_elev_1").assertTextContains("+6/-0")
         composeRule.onNodeWithTag("interval_split_dist_2").performScrollTo().assertTextContains("1.0k")
         composeRule.onNodeWithTag("interval_split_delta_2").assertTextContains("+0:06")
-        composeRule.onNodeWithTag("interval_split_dist_3").performScrollTo().assertTextContains("1.2k")
+        composeRule.onNodeWithTag("interval_split_elev_2").assertTextContains("+12/-4")
+        composeRule.onNodeWithTag("interval_split_dist_3").performScrollTo().assertTextContains("1.20k")
+        composeRule.onNodeWithTag("interval_split_total_3").assertTextContains("05:00")
+        composeRule.onNodeWithTag("interval_split_elev_3").assertTextContains("+0/-8")
+        composeRule.onNodeWithTag("post_run_moving_time").performScrollTo().assertTextContains("05:00")
 
         // Tap NGP info icon -> dialog opens and dismisses cleanly
         composeRule.onNodeWithTag("post_run_ngp_info_btn").performScrollTo().performClick()
@@ -569,5 +574,27 @@ class RecordScreenTest {
         currentSettings = currentSettings.copy(cueTriggerMode = CueTriggerMode.TIME, cueTimeIntervalSeconds = 120)
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("audio_cue_summary_chip").assertTextContains("Audio: Every 120 s")
+    }
+
+    @Test
+    fun `interval splits card renders 2-decimal partial distance and consistent +0-0 elevation cleanly`() {
+        val splits = listOf(
+            IntervalSplit(20, 9_500.0, 10_000.0, 500.0, 150_000L, 3_000_000L, 300.0, 0.0, 0.0, 0.0, isPartial = false),
+            IntervalSplit(21, 10_000.0, 10_250.0, 250.0, 75_000L, 3_075_000L, 300.0, 0.0, 0.2, 0.1, isPartial = true),
+        )
+        composeRule.setContent {
+            RunTrackerTheme(dynamicColor = false) {
+                com.robinworld.runtracker.ui.components.IntervalSplitsCard(
+                    splits = splits,
+                    unit = DistanceUnit.KM,
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("interval_split_dist_20").assertTextContains("10.0k")
+        composeRule.onNodeWithTag("interval_split_elev_20").assertTextContains("+0/-0")
+        composeRule.onNodeWithTag("interval_split_dist_21").assertTextContains("10.25k")
+        composeRule.onNodeWithTag("interval_split_total_21").assertTextContains("51:15")
+        composeRule.onNodeWithTag("interval_split_elev_21").assertTextContains("+0/-0")
     }
 }

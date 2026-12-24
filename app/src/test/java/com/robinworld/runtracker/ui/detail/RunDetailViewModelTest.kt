@@ -644,4 +644,64 @@ class RunDetailViewModelTest {
             store.clear()
         }
     }
+
+    @Test
+    fun `drops ghost trailing 500m split and reconciles cumulative time to run movingTimeMs`() = runBlocking {
+        val runId = runRepository.insertRun(
+            RunEntity(
+                status = RunStatus.COMPLETED,
+                title = "Exact 1.5k + 2m",
+                startedAtMs = 1_700_000_000_000L,
+                endedAtMs = 1_700_000_378_000L,
+                elapsedTimeMs = 378_000L,
+                movingTimeMs = 378_000L,
+                distanceMeters = 1_502.0,
+                avgPaceSecPerKm = 250.0,
+            ),
+        )
+        runRepository.insertTrackPoints(
+            listOf(
+                TrackPointEntity(runId = runId, sequenceIndex = 0, timestampMs = 1_700_000_000_000L, latitude = 37.770, longitude = -122.420, altitudeMeters = 10.0, cumulativeDistanceMeters = 0.0, isMoving = true),
+                TrackPointEntity(runId = runId, sequenceIndex = 1, timestampMs = 1_700_000_125_000L, latitude = 37.7745, longitude = -122.420, altitudeMeters = 10.0, cumulativeDistanceMeters = 500.0, isMoving = true),
+                TrackPointEntity(runId = runId, sequenceIndex = 2, timestampMs = 1_700_000_250_000L, latitude = 37.779, longitude = -122.420, altitudeMeters = 10.0, cumulativeDistanceMeters = 1_000.0, isMoving = true),
+                TrackPointEntity(runId = runId, sequenceIndex = 3, timestampMs = 1_700_000_375_000L, latitude = 37.7835, longitude = -122.420, altitudeMeters = 12.0, cumulativeDistanceMeters = 1_500.0, isMoving = true),
+                TrackPointEntity(runId = runId, sequenceIndex = 4, timestampMs = 1_700_000_375_500L, latitude = 37.78352, longitude = -122.420, altitudeMeters = 13.5, cumulativeDistanceMeters = 1_502.0, isMoving = true),
+            ),
+        )
+
+        val store = ViewModelStore()
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return RunDetailViewModel(
+                    savedStateHandle = SavedStateHandle(mapOf(RUN_DETAIL_ARG_ID to runId)),
+                    runRepository = runRepository,
+                    shoeRepository = shoeRepository,
+                    userSettingsRepository = userSettingsRepository,
+                    backupRepository = backupRepository,
+                ) as T
+            }
+        }
+        val vm = ViewModelProvider(store, factory)[RunDetailViewModel::class.java]
+        val collectScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val collector = collectScope.launch { vm.uiState.collect {} }
+        try {
+            awaitOnMain { vm.uiState.value.loadState is RunDetailLoadState.Ready }
+            val content = (vm.uiState.value.loadState as RunDetailLoadState.Ready).content
+            assertEquals(3, content.splits500m.size)
+            val last = content.splits500m.last()
+            assertEquals(1_500.0, last.endDistanceMeters, 1e-6)
+            assertEquals(false, last.isPartial)
+            assertEquals(128_000L, last.durationMs)
+            assertEquals(378_000L, last.cumulativeDurationMs)
+            assertEquals(content.run.movingTimeMs, last.cumulativeDurationMs)
+            assertEquals(256.0, last.paceSecPerKm!!, 1e-6)
+            assertEquals(6.0, last.paceDeltaVsAvgSecPerKm!!, 1e-6)
+            assertEquals(3.5, last.elevationGainMeters, 1e-6)
+        } finally {
+            collector.cancel()
+            collectScope.cancel()
+            store.clear()
+        }
+    }
 }

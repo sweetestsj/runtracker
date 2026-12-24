@@ -557,6 +557,7 @@ class RunDetailViewModel @Inject constructor(
                     trackPoints = RouteChartProjection.toFilteredTrackPoints(trackSamples),
                     intervalMeters = SplitCalculator.DEFAULT_INTERVAL_METERS,
                     avgPaceSecPerKm = run.avgPaceSecPerKm,
+                    totalMovingTimeMs = run.movingTimeMs,
                 )
                 val weather = run.toWeatherSnapshot()
                 val validTrackCoords = trackSamples.filter {
