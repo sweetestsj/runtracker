@@ -195,14 +195,14 @@ class SplitCalculatorTest {
 
     @Test
     fun `computeIntervalSplits drops ghost trailing partial splits under 25m or 1000ms and folds time and elevation`() {
-        // 1502m run: trailing 2m / 400ms fragment with +1.5m gain and +0.5m loss
+        // 1503m run: trailing 3m / 500ms fragment with +1.5m gain and +0.5m loss
         val tinyDistPoints = listOf(
             point(0, tsMs = 0L, distMeters = 0.0, altMeters = 100.0),
             point(1, tsMs = 125_000L, distMeters = 500.0, altMeters = 102.0),
             point(2, tsMs = 250_000L, distMeters = 1_000.0, altMeters = 102.0),
             point(3, tsMs = 375_000L, distMeters = 1_500.0, altMeters = 105.0),
             point(4, tsMs = 375_400L, distMeters = 1_502.0, altMeters = 106.5),
-            point(5, tsMs = 375_400L, distMeters = 1_502.0, altMeters = 106.0),
+            point(5, tsMs = 375_500L, distMeters = 1_503.0, altMeters = 106.0),
         )
         val folded = SplitCalculator.computeIntervalSplits(
             trackPoints = tinyDistPoints,
@@ -215,12 +215,40 @@ class SplitCalculatorTest {
         assertEquals(500.0, last.distanceMeters, 1e-6)
         assertEquals(1_500.0, last.endDistanceMeters, 1e-6)
         assertEquals(false, last.isPartial)
-        assertEquals(125_400L, last.durationMs)
-        assertEquals(375_400L, last.cumulativeDurationMs)
-        assertEquals(250.8, last.paceSecPerKm!!, 1e-6)
-        assertEquals(0.8, last.paceDeltaVsAvgSecPerKm!!, 1e-6)
+        assertEquals(125_500L, last.durationMs)
+        assertEquals(375_500L, last.cumulativeDurationMs)
+        assertEquals(251.0, last.paceSecPerKm!!, 1e-6)
+        assertEquals(1.0, last.paceDeltaVsAvgSecPerKm!!, 1e-6)
         assertEquals(4.5, last.elevationGainMeters, 1e-6)
-        assertEquals(0.0, last.elevationLossMeters, 1e-6)
+        assertEquals(0.5, last.elevationLossMeters, 1e-6)
+
+        // Trailing 1500.02m / 0ms is dropped cleanly without duplicate 1.5k row
+        val zeroMsTinyPoints = listOf(
+            point(0, tsMs = 0L, distMeters = 0.0),
+            point(1, tsMs = 125_000L, distMeters = 500.0),
+            point(2, tsMs = 250_000L, distMeters = 1_000.0),
+            point(3, tsMs = 375_000L, distMeters = 1_500.0),
+            point(4, tsMs = 375_000L, distMeters = 1_500.02),
+        )
+        val zeroMsTiny = SplitCalculator.computeIntervalSplits(zeroMsTinyPoints, avgPaceSecPerKm = 250.0)
+        assertEquals(3, zeroMsTiny.size)
+        assertEquals(1_500.0, zeroMsTiny.last().endDistanceMeters, 1e-6)
+        assertEquals(false, zeroMsTiny.last().isPartial)
+        assertEquals(375_000L, zeroMsTiny.last().cumulativeDurationMs)
+
+        // Trailing exactly 25.0m with 999ms (< 1000ms) is dropped and folded
+        val exactDistShortTimePoints = listOf(
+            point(0, tsMs = 0L, distMeters = 0.0),
+            point(1, tsMs = 125_000L, distMeters = 500.0),
+            point(2, tsMs = 250_000L, distMeters = 1_000.0),
+            point(3, tsMs = 375_000L, distMeters = 1_500.0),
+            point(4, tsMs = 375_999L, distMeters = 1_525.0),
+        )
+        val exactDistShortTime = SplitCalculator.computeIntervalSplits(exactDistShortTimePoints, avgPaceSecPerKm = 250.0)
+        assertEquals(3, exactDistShortTime.size)
+        assertEquals(1_500.0, exactDistShortTime.last().endDistanceMeters, 1e-6)
+        assertEquals(125_999L, exactDistShortTime.last().durationMs)
+        assertEquals(375_999L, exactDistShortTime.last().cumulativeDurationMs)
 
         // Trailing 24.9m / 6000ms (distance < 25m) is dropped and folded
         val under25mPoints = listOf(
@@ -348,5 +376,113 @@ class SplitCalculatorTest {
             totalMovingTimeMs = 250_000L,
         )
         assertTrue(nullAvg.all { it.paceDeltaVsAvgSecPerKm == null })
+
+        // Exact match leaves rows unchanged
+        val exactMatch = SplitCalculator.computeIntervalSplits(
+            trackPoints = points,
+            intervalMeters = 500.0,
+            avgPaceSecPerKm = 250.0,
+            totalMovingTimeMs = 245_400L,
+        )
+        assertEquals(125_400L, exactMatch[1].durationMs)
+        assertEquals(245_400L, exactMatch[1].cumulativeDurationMs)
+
+        // Partial final row (1650m) reconciles positive leftover moving time accurately
+        val partialPoints = listOf(
+            point(0, tsMs = 0L, distMeters = 0.0),
+            point(1, tsMs = 125_000L, distMeters = 500.0),
+            point(2, tsMs = 250_000L, distMeters = 1_000.0),
+            point(3, tsMs = 375_000L, distMeters = 1_500.0),
+            point(4, tsMs = 412_500L, distMeters = 1_650.0),
+        )
+        val partialReconciled = SplitCalculator.computeIntervalSplits(
+            trackPoints = partialPoints,
+            intervalMeters = 500.0,
+            avgPaceSecPerKm = 250.0,
+            totalMovingTimeMs = 415_000L,
+        )
+        assertEquals(4, partialReconciled.size)
+        val partialLast = partialReconciled.last()
+        assertEquals(true, partialLast.isPartial)
+        assertEquals(1_650.0, partialLast.endDistanceMeters, 1e-6)
+        assertEquals(150.0, partialLast.distanceMeters, 1e-6)
+        assertEquals(40_000L, partialLast.durationMs)
+        assertEquals(415_000L, partialLast.cumulativeDurationMs)
+        assertEquals(266.6666666667, partialLast.paceSecPerKm!!, 1e-6)
+        assertEquals(16.6666666667, partialLast.paceDeltaVsAvgSecPerKm!!, 1e-6)
+
+        // totalMovingTimeMs = Long.MAX_VALUE never overflows reconciliation
+        val maxTime = SplitCalculator.computeIntervalSplits(
+            trackPoints = points,
+            intervalMeters = 500.0,
+            avgPaceSecPerKm = 250.0,
+            totalMovingTimeMs = Long.MAX_VALUE,
+        )
+        assertEquals(Long.MAX_VALUE, maxTime.last().cumulativeDurationMs)
+        assertEquals(Long.MAX_VALUE - 120_000L, maxTime.last().durationMs)
+        assertTrue(maxTime.last().paceSecPerKm!!.isFinite() && maxTime.last().paceSecPerKm!! > 0.0)
+    }
+
+    @Test
+    fun `computeIntervalSplits saturates Long overflow on ghost fold and cumulative duration and handles pause tail`() {
+        // Non-monotonic movingTimeMs provoking Long.MAX_VALUE + 500L during ghost fold
+        val overflowFoldPoints = listOf(
+            point(0, tsMs = 0L, distMeters = 0.0, movingMs = 0L),
+            point(1, tsMs = 100L, distMeters = 500.0, movingMs = Long.MAX_VALUE - 100L),
+            point(2, tsMs = 200L, distMeters = 500.0, movingMs = 0L),
+            point(3, tsMs = 300L, distMeters = 502.0, movingMs = 500L),
+        )
+        val overflowFold = SplitCalculator.computeIntervalSplits(
+            trackPoints = overflowFoldPoints,
+            intervalMeters = 500.0,
+            avgPaceSecPerKm = 250.0,
+            totalMovingTimeMs = Long.MAX_VALUE,
+        )
+        assertEquals(1, overflowFold.size)
+        assertEquals(Long.MAX_VALUE, overflowFold[0].durationMs)
+        assertEquals(Long.MAX_VALUE, overflowFold[0].cumulativeDurationMs)
+        assertTrue(overflowFold[0].paceSecPerKm!!.isFinite() && overflowFold[0].paceSecPerKm!! > 0.0)
+
+        // Cumulative overflow across two full splits saturates cleanly without wrapping negative
+        val overflowCumPoints = listOf(
+            point(0, tsMs = 0L, distMeters = 0.0, movingMs = 0L),
+            point(1, tsMs = 100L, distMeters = 500.0, movingMs = Long.MAX_VALUE - 100L),
+            point(2, tsMs = 200L, distMeters = 500.0, movingMs = 0L),
+            point(3, tsMs = 700L, distMeters = 1_000.0, movingMs = 500L),
+        )
+        val overflowCum = SplitCalculator.computeIntervalSplits(
+            trackPoints = overflowCumPoints,
+            intervalMeters = 500.0,
+            avgPaceSecPerKm = 250.0,
+            totalMovingTimeMs = Long.MAX_VALUE,
+        )
+        assertEquals(2, overflowCum.size)
+        assertEquals(Long.MAX_VALUE, overflowCum[1].cumulativeDurationMs)
+        assertEquals(500L, overflowCum[1].durationMs)
+
+        // Pause boundary followed by tiny trailing fragment excludes pause gap and folds fragment time + elevation
+        val pauseTailPoints = listOf(
+            point(0, seg = 0, tsMs = 0L, distMeters = 0.0, movingMs = 0L, altMeters = 100.0),
+            point(1, seg = 0, tsMs = 125_000L, distMeters = 500.0, movingMs = 125_000L, altMeters = 102.0),
+            point(2, seg = 0, tsMs = 250_000L, distMeters = 1_000.0, movingMs = 250_000L, altMeters = 104.0),
+            point(3, seg = 0, tsMs = 375_000L, distMeters = 1_500.0, movingMs = 375_000L, altMeters = 105.0),
+            // 60s manual pause
+            point(4, seg = 1, tsMs = 435_000L, distMeters = 1_500.0, movingMs = 375_000L, altMeters = 105.0),
+            point(5, seg = 1, tsMs = 438_000L, distMeters = 1_518.0, movingMs = 378_000L, altMeters = 106.5),
+            point(6, seg = 1, tsMs = 439_000L, distMeters = 1_520.0, movingMs = 379_000L, altMeters = 106.0),
+        )
+        val pauseTail = SplitCalculator.computeIntervalSplits(
+            trackPoints = pauseTailPoints,
+            intervalMeters = 500.0,
+            avgPaceSecPerKm = 250.0,
+            totalMovingTimeMs = 379_500L,
+        )
+        assertEquals(3, pauseTail.size)
+        assertEquals(1_500.0, pauseTail.last().endDistanceMeters, 1e-6)
+        assertEquals(false, pauseTail.last().isPartial)
+        assertEquals(129_500L, pauseTail.last().durationMs)
+        assertEquals(379_500L, pauseTail.last().cumulativeDurationMs)
+        assertEquals(2.5, pauseTail.last().elevationGainMeters, 1e-6)
+        assertEquals(0.5, pauseTail.last().elevationLossMeters, 1e-6)
     }
 }

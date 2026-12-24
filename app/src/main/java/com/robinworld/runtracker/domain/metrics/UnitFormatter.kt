@@ -159,7 +159,7 @@ object UnitFormatter {
     }
 
     fun formatIntervalDistance(endDistanceMeters: Double, isPartial: Boolean = false): String {
-        val safe = if (endDistanceMeters.isFinite() && endDistanceMeters >= 0.0) endDistanceMeters else 0.0
+        val safe = if (endDistanceMeters.isFinite() && endDistanceMeters > 0.0) endDistanceMeters else 0.0
         return when {
             safe < 100.0 -> String.format(Locale.ROOT, "%.0fm", safe)
             isPartial -> String.format(Locale.ROOT, "%.2fk", safe / GeoMath.METERS_PER_KM)

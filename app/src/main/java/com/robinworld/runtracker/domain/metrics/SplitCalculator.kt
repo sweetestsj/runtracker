@@ -94,7 +94,7 @@ object SplitCalculator {
             val prevIdx = effectiveRaw.lastIndex
             val prev = effectiveRaw[prevIdx]
             effectiveRaw[prevIdx] = prev.copy(
-                durationMs = prev.durationMs + trailing.durationMs,
+                durationMs = saturatingAddNonNegative(prev.durationMs, trailing.durationMs),
                 elevationGainMeters = prev.elevationGainMeters + trailing.elevationGainMeters,
                 elevationLossMeters = prev.elevationLossMeters + trailing.elevationLossMeters,
             )
@@ -109,7 +109,7 @@ object SplitCalculator {
             val startDist = cumulativeDistance
             val endDist = startDist + raw.distanceMeters
             cumulativeDistance = endDist
-            cumulativeDurationMs += raw.durationMs
+            cumulativeDurationMs = saturatingAddNonNegative(cumulativeDurationMs, raw.durationMs)
 
             val paceSecPerKm = computePaceSecPerKm(raw.distanceMeters, raw.durationMs)
             val paceDelta = computePaceDelta(paceSecPerKm, validAvgPace)
@@ -132,24 +132,28 @@ object SplitCalculator {
             )
         }
 
-        if (totalMovingTimeMs != null && totalMovingTimeMs > 0L && result.isNotEmpty()) {
+        if (totalMovingTimeMs != null && totalMovingTimeMs > cumulativeDurationMs && result.isNotEmpty()) {
             val leftoverMs = totalMovingTimeMs - cumulativeDurationMs
-            if (leftoverMs > 0L) {
-                val lastIdx = result.lastIndex
-                val last = result[lastIdx]
-                val updatedDurationMs = last.durationMs + leftoverMs
-                val updatedPace = computePaceSecPerKm(last.distanceMeters, updatedDurationMs)
-                val updatedDelta = computePaceDelta(updatedPace, validAvgPace)
-                result[lastIdx] = last.copy(
-                    durationMs = updatedDurationMs,
-                    cumulativeDurationMs = totalMovingTimeMs,
-                    paceSecPerKm = updatedPace,
-                    paceDeltaVsAvgSecPerKm = updatedDelta,
-                )
-            }
+            val lastIdx = result.lastIndex
+            val last = result[lastIdx]
+            val updatedDurationMs = saturatingAddNonNegative(last.durationMs, leftoverMs)
+            val updatedPace = computePaceSecPerKm(last.distanceMeters, updatedDurationMs)
+            val updatedDelta = computePaceDelta(updatedPace, validAvgPace)
+            result[lastIdx] = last.copy(
+                durationMs = updatedDurationMs,
+                cumulativeDurationMs = totalMovingTimeMs,
+                paceSecPerKm = updatedPace,
+                paceDeltaVsAvgSecPerKm = updatedDelta,
+            )
         }
 
         return result
+    }
+
+    private fun saturatingAddNonNegative(a: Long, b: Long): Long {
+        val safeA = a.coerceAtLeast(0L)
+        val safeB = b.coerceAtLeast(0L)
+        return if (Long.MAX_VALUE - safeA < safeB) Long.MAX_VALUE else safeA + safeB
     }
 
     private fun computePaceDelta(
