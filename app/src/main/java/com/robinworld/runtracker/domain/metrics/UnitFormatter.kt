@@ -158,12 +158,12 @@ object UnitFormatter {
         return formatDistanceWithUnit(normalized, unit)
     }
 
-    fun formatIntervalDistance(endDistanceMeters: Double): String {
-        val safe = if (endDistanceMeters.isFinite() && endDistanceMeters >= 0.0) endDistanceMeters else 0.0
-        return if (safe < 100.0) {
-            String.format(Locale.ROOT, "%.0fm", safe)
-        } else {
-            String.format(Locale.ROOT, "%.1fk", safe / GeoMath.METERS_PER_KM)
+    fun formatIntervalDistance(endDistanceMeters: Double, isPartial: Boolean = false): String {
+        val safe = if (endDistanceMeters.isFinite() && endDistanceMeters > 0.0) endDistanceMeters else 0.0
+        return when {
+            safe < 100.0 -> String.format(Locale.ROOT, "%.0fm", safe)
+            isPartial -> String.format(Locale.ROOT, "%.2fk", safe / GeoMath.METERS_PER_KM)
+            else -> String.format(Locale.ROOT, "%.1fk", safe / GeoMath.METERS_PER_KM)
         }
     }
 
@@ -202,12 +202,6 @@ object UnitFormatter {
             DistanceUnit.KM -> safeLoss.roundToLong()
             DistanceUnit.MILE -> (safeLoss * FEET_PER_METER).roundToLong()
         }
-        val suffix = elevationUnitLabel(unit)
-        return when {
-            gainRounded == 0L && lossRounded == 0L -> "0$suffix"
-            gainRounded > 0L && lossRounded == 0L -> "+$gainRounded$suffix"
-            gainRounded == 0L && lossRounded > 0L -> "-$lossRounded$suffix"
-            else -> "+$gainRounded/-$lossRounded"
-        }
+        return "+$gainRounded/-$lossRounded"
     }
 }

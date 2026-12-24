@@ -26,11 +26,15 @@ data class IntervalSplit(
     val paceDeltaVsAvgSecPerKm: Double?,
     val elevationGainMeters: Double,
     val elevationLossMeters: Double,
+    val isPartial: Boolean = false,
 )
 
 object SplitCalculator {
     const val DEFAULT_INTERVAL_METERS: Double = 500.0
+    const val MIN_PARTIAL_SPLIT_DISTANCE_METERS: Double = 25.0
+    const val MIN_PARTIAL_SPLIT_DURATION_MS: Long = 1_000L
     private const val MAX_SPLIT_COUNT: Int = 10_000
+    private const val PARTIAL_DISTANCE_EPSILON_METERS: Double = 1e-3
 
     fun unitDistanceMeters(unit: DistanceUnit): Double = when (unit) {
         DistanceUnit.KM -> GeoMath.METERS_PER_KM
@@ -67,6 +71,7 @@ object SplitCalculator {
         trackPoints: List<FilteredTrackPoint>,
         intervalMeters: Double = DEFAULT_INTERVAL_METERS,
         avgPaceSecPerKm: Double? = null,
+        totalMovingTimeMs: Long? = null,
     ): List<IntervalSplit> {
         if (!intervalMeters.isFinite() || intervalMeters <= 0.0) return emptyList()
         val rawSplits = calculateRawSplits(
@@ -76,24 +81,39 @@ object SplitCalculator {
         )
         if (rawSplits.isEmpty()) return emptyList()
 
+        val effectiveRaw = rawSplits.toMutableList()
+        val trailing = effectiveRaw.last()
+        val trailingIsPartial = trailing.distanceMeters < intervalMeters - PARTIAL_DISTANCE_EPSILON_METERS
+        val shouldDropTrailing = trailingIsPartial && (
+            trailing.distanceMeters < MIN_PARTIAL_SPLIT_DISTANCE_METERS ||
+                trailing.durationMs < MIN_PARTIAL_SPLIT_DURATION_MS
+            )
+        if (shouldDropTrailing) {
+            effectiveRaw.removeAt(effectiveRaw.lastIndex)
+            if (effectiveRaw.isEmpty()) return emptyList()
+            val prevIdx = effectiveRaw.lastIndex
+            val prev = effectiveRaw[prevIdx]
+            effectiveRaw[prevIdx] = prev.copy(
+                durationMs = saturatingAddNonNegative(prev.durationMs, trailing.durationMs),
+                elevationGainMeters = prev.elevationGainMeters + trailing.elevationGainMeters,
+                elevationLossMeters = prev.elevationLossMeters + trailing.elevationLossMeters,
+            )
+        }
+
         val validAvgPace = avgPaceSecPerKm?.takeIf { it.isFinite() && it > 0.0 }
-        val result = ArrayList<IntervalSplit>(rawSplits.size)
+        val result = ArrayList<IntervalSplit>(effectiveRaw.size)
         var cumulativeDistance = 0.0
         var cumulativeDurationMs = 0L
 
-        for (raw in rawSplits) {
+        for (raw in effectiveRaw) {
             val startDist = cumulativeDistance
             val endDist = startDist + raw.distanceMeters
             cumulativeDistance = endDist
-            cumulativeDurationMs += raw.durationMs
+            cumulativeDurationMs = saturatingAddNonNegative(cumulativeDurationMs, raw.durationMs)
 
             val paceSecPerKm = computePaceSecPerKm(raw.distanceMeters, raw.durationMs)
-            val paceDelta = if (paceSecPerKm != null && validAvgPace != null) {
-                val delta = paceSecPerKm - validAvgPace
-                if (delta == 0.0) 0.0 else delta
-            } else {
-                null
-            }
+            val paceDelta = computePaceDelta(paceSecPerKm, validAvgPace)
+            val isPartial = raw.distanceMeters < intervalMeters - PARTIAL_DISTANCE_EPSILON_METERS
 
             result.add(
                 IntervalSplit(
@@ -107,10 +127,42 @@ object SplitCalculator {
                     paceDeltaVsAvgSecPerKm = paceDelta,
                     elevationGainMeters = raw.elevationGainMeters,
                     elevationLossMeters = raw.elevationLossMeters,
+                    isPartial = isPartial,
                 ),
             )
         }
+
+        if (totalMovingTimeMs != null && totalMovingTimeMs > cumulativeDurationMs && result.isNotEmpty()) {
+            val leftoverMs = totalMovingTimeMs - cumulativeDurationMs
+            val lastIdx = result.lastIndex
+            val last = result[lastIdx]
+            val updatedDurationMs = saturatingAddNonNegative(last.durationMs, leftoverMs)
+            val updatedPace = computePaceSecPerKm(last.distanceMeters, updatedDurationMs)
+            val updatedDelta = computePaceDelta(updatedPace, validAvgPace)
+            result[lastIdx] = last.copy(
+                durationMs = updatedDurationMs,
+                cumulativeDurationMs = totalMovingTimeMs,
+                paceSecPerKm = updatedPace,
+                paceDeltaVsAvgSecPerKm = updatedDelta,
+            )
+        }
+
         return result
+    }
+
+    private fun saturatingAddNonNegative(a: Long, b: Long): Long {
+        val safeA = a.coerceAtLeast(0L)
+        val safeB = b.coerceAtLeast(0L)
+        return if (Long.MAX_VALUE - safeA < safeB) Long.MAX_VALUE else safeA + safeB
+    }
+
+    private fun computePaceDelta(
+        paceSecPerKm: Double?,
+        validAvgPace: Double?,
+    ): Double? {
+        if (paceSecPerKm == null || validAvgPace == null) return null
+        val delta = paceSecPerKm - validAvgPace
+        return if (delta == 0.0) 0.0 else delta
     }
 
     private data class RawSplit(
