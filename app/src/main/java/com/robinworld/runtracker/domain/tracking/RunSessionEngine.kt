@@ -597,14 +597,7 @@ class RunSessionEngine(
         val last = acceptedPoints.lastOrNull()
         val avgPace = computeAvgPaceSecPerKm(distanceMeters, movingTimeMs)
         val currentPace = if (state == RunSessionState.RECORDING && last != null && last.isMoving) {
-            last.rollingPaceSecPerKm ?: run {
-                val speed = last.speedMps.toDouble()
-                if (speed.isFinite() && speed >= settings.autoPauseSpeedThresholdMps.coerceAtLeast(0.5f)) {
-                    GeoMath.METERS_PER_KM / speed
-                } else {
-                    null
-                }
-            }
+            last.rollingPaceSecPerKm
         } else {
             null
         }

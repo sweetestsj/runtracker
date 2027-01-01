@@ -651,4 +651,36 @@ class RunSessionEngineTest {
         assertNull(secondFinish.summary)
         assertFalse(secondFinish.cues.isNotEmpty())
     }
+
+    @Test
+    fun `snapshot currentPaceSecPerKm stays null until rolling pace window is valid`() {
+        val engine = RunSessionEngine()
+        engine.start(42L, 0L, UserSettings(autoPauseEnabled = true))
+
+        // First fix has noisy reportedSpeedMps = 4.5f but rollingPaceSecPerKm == null -> must NOT flash raw speed
+        val first = engine.onLocationFix(
+            RawGpsFix(0L, latAtNorthMeters(0.0), baseLon, accuracyMeters = 4f, reportedSpeedMps = 4.5f),
+            nowMs = 0L,
+        )
+        assertNotNull(first.acceptedPoint)
+        assertNull(first.acceptedPoint!!.rollingPaceSecPerKm)
+        assertNull(first.snapshot.currentPaceSecPerKm)
+
+        // Sub-window fix (1.0s < 1.5s) still has rollingPaceSecPerKm == null -> still null
+        val subWindow = engine.onLocationFix(
+            RawGpsFix(1_000L, latAtNorthMeters(6.0), baseLon, accuracyMeters = 4f, reportedSpeedMps = 6.0f),
+            nowMs = 1_000L,
+        )
+        assertNotNull(subWindow.acceptedPoint)
+        assertNull(subWindow.acceptedPoint!!.rollingPaceSecPerKm)
+        assertNull(subWindow.snapshot.currentPaceSecPerKm)
+
+        // Valid rolling window fix (>= 1.5s and >= 5m) surfaces rollingPaceSecPerKm directly
+        val valid = engine.onLocationFix(
+            RawGpsFix(2_000L, latAtNorthMeters(10.0), baseLon, accuracyMeters = 4f, reportedSpeedMps = 4.0f),
+            nowMs = 2_000L,
+        )
+        assertNotNull(valid.acceptedPoint?.rollingPaceSecPerKm)
+        assertEquals(valid.acceptedPoint!!.rollingPaceSecPerKm!!, valid.snapshot.currentPaceSecPerKm!!, 1e-9)
+    }
 }
