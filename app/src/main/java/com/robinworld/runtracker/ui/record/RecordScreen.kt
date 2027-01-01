@@ -730,237 +730,252 @@ private fun PostRunSaveView(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp)
             .testTag("record_post_run_view"),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            text = "Run Summary",
-            style = MaterialTheme.typography.headlineMedium,
-        )
-
-        // 1. Summary Panel at the very top (including embedded Weather & Wind strip)
-        Card(
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            ),
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("post_run_summary_panel"),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+            Text(
+                text = "Run Summary",
+                style = MaterialTheme.typography.headlineSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 12.dp),
+            )
+            Button(
+                onClick = callbacks.onSaveRun,
+                modifier = Modifier
+                    .height(44.dp)
+                    .testTag("post_run_save_btn"),
             ) {
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    SecondaryMetric(
-                        label = "Distance",
-                        value = RunFormatters.formatDistanceWithUnit(postRun.distanceMeters, unit),
-                        testTag = "post_run_distance",
-                        modifier = Modifier.weight(1f),
-                    )
-                    SecondaryMetric(
-                        label = "Moving Time",
-                        value = RunFormatters.formatDurationClock(postRun.movingTimeMs),
-                        testTag = "post_run_moving_time",
-                        modifier = Modifier.weight(1f),
-                    )
-                    SecondaryMetric(
-                        label = "Avg Pace",
-                        value = RunFormatters.formatPaceWithUnit(postRun.avgPaceSecPerKm, unit),
-                        testTag = "post_run_avg_pace",
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    SecondaryMetric(
-                        label = "Elev Gain",
-                        value = RunFormatters.formatElevationGain(postRun.elevationGainMeters, unit),
-                        testTag = "post_run_elev",
-                        modifier = Modifier.weight(1f),
-                    )
-                    SecondaryMetricWithInfo(
-                        label = "NGP",
-                        value = RunFormatters.formatPaceWithUnit(postRun.ngpSecPerKm, unit),
-                        testTag = "post_run_ngp",
-                        infoTestTag = "post_run_ngp_info_btn",
-                        onInfoClick = { activeMetricInfo = MetricInfoType.NGP },
-                        modifier = Modifier.weight(1f),
-                    )
-                    SecondaryMetricWithInfo(
-                        label = "rTSS",
-                        value = UnitFormatter.formatRtss(postRun.rtss),
-                        testTag = "post_run_rtss",
-                        infoTestTag = "post_run_rtss_info_btn",
-                        onInfoClick = { activeMetricInfo = MetricInfoType.RTSS },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                if (postRun.weatherState != WeatherLoadState.Idle) {
-                    HorizontalDivider()
-                    WeatherWindCard(
-                        weatherState = postRun.weatherState,
-                        unit = unit,
-                        runBearingDeg = postRun.runBearingDeg,
-                        embedded = true,
-                    )
-                }
+                Text("Save Run")
             }
         }
 
-        // 2. Every 500m Stats Panel right below Summary
-        IntervalSplitsCard(
-            splits = postRun.intervalSplits500m,
-            unit = unit,
-        )
+        HorizontalDivider()
 
-        // 3. Route Map
-        RouteMapCanvas(
-            points = postRun.routePoints,
-            emptyStateText = "No GPS route recorded",
+        Column(
             modifier = Modifier
+                .weight(1f)
                 .fillMaxWidth()
-                .height(190.dp),
-        )
-
-        // 4. New PRs Banner
-        if (postRun.newPrs.isNotEmpty()) {
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // 1. Summary Panel at the very top (including embedded Weather & Wind strip)
             Card(
                 colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("post_run_new_prs_banner"),
+                    .testTag("post_run_summary_panel"),
             ) {
-                Row(
+                Column(
                     modifier = Modifier.padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.EmojiEvents,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                    Column {
-                        Text(
-                            text = "New Personal Records!",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        SecondaryMetric(
+                            label = "Distance",
+                            value = RunFormatters.formatDistanceWithUnit(postRun.distanceMeters, unit),
+                            testTag = "post_run_distance",
+                            modifier = Modifier.weight(1f),
                         )
-                        val prListText = postRun.newPrs.joinToString(" • ") { pr ->
-                            "${pr.distanceKey}: ${RunFormatters.formatDurationClock(pr.durationMs)}"
-                        }
-                        Text(
-                            text = prListText,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        SecondaryMetric(
+                            label = "Moving Time",
+                            value = RunFormatters.formatDurationClock(postRun.movingTimeMs),
+                            testTag = "post_run_moving_time",
+                            modifier = Modifier.weight(1f),
+                        )
+                        SecondaryMetric(
+                            label = "Avg Pace",
+                            value = RunFormatters.formatPaceWithUnit(postRun.avgPaceSecPerKm, unit),
+                            testTag = "post_run_avg_pace",
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        SecondaryMetric(
+                            label = "Elev Gain",
+                            value = RunFormatters.formatElevationGain(postRun.elevationGainMeters, unit),
+                            testTag = "post_run_elev",
+                            modifier = Modifier.weight(1f),
+                        )
+                        SecondaryMetricWithInfo(
+                            label = "NGP",
+                            value = RunFormatters.formatPaceWithUnit(postRun.ngpSecPerKm, unit),
+                            testTag = "post_run_ngp",
+                            infoTestTag = "post_run_ngp_info_btn",
+                            onInfoClick = { activeMetricInfo = MetricInfoType.NGP },
+                            modifier = Modifier.weight(1f),
+                        )
+                        SecondaryMetricWithInfo(
+                            label = "rTSS",
+                            value = UnitFormatter.formatRtss(postRun.rtss),
+                            testTag = "post_run_rtss",
+                            infoTestTag = "post_run_rtss_info_btn",
+                            onInfoClick = { activeMetricInfo = MetricInfoType.RTSS },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (postRun.weatherState != WeatherLoadState.Idle) {
+                        HorizontalDivider()
+                        WeatherWindCard(
+                            weatherState = postRun.weatherState,
+                            unit = unit,
+                            runBearingDeg = postRun.runBearingDeg,
+                            embedded = true,
                         )
                     }
                 }
             }
-        }
 
-        OutlinedTextField(
-            value = uiState.draftTitle,
-            onValueChange = callbacks.onPostRunTitleChanged,
-            label = { Text("Run Title") },
-            singleLine = true,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("post_run_title_input"),
-        )
+            // 2. Every 500m Stats Panel right below Summary
+            IntervalSplitsCard(
+                splits = postRun.intervalSplits500m,
+                unit = unit,
+            )
 
-        Text(
-            text = "Run Type",
-            style = MaterialTheme.typography.labelLarge,
-        )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            RunType.entries.forEach { type ->
-                FilterChip(
-                    selected = uiState.draftRunType == type,
-                    onClick = { callbacks.onPostRunTypeSelected(type) },
-                    label = {
-                        Text(
-                            type.name.lowercase(Locale.ROOT).replaceFirstChar {
-                                it.titlecase(Locale.ROOT)
-                            },
-                        )
-                    },
-                    modifier = Modifier.testTag("post_run_type_${type.name}"),
-                )
-            }
-        }
-
-        Box {
-            OutlinedButton(
-                onClick = { showShoeMenu = true },
+            // 3. Route Map
+            RouteMapCanvas(
+                points = postRun.routePoints,
+                emptyStateText = "No GPS route recorded",
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("post_run_shoe_selector"),
-            ) {
-                Text("Shoe: $selectedShoeName")
+                    .height(190.dp),
+            )
+
+            // 4. New PRs Banner
+            if (postRun.newPrs.isNotEmpty()) {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("post_run_new_prs_banner"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.EmojiEvents,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                        Column {
+                            Text(
+                                text = "New Personal Records!",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                            val prListText = postRun.newPrs.joinToString(" • ") { pr ->
+                                "${pr.distanceKey}: ${RunFormatters.formatDurationClock(pr.durationMs)}"
+                            }
+                            Text(
+                                text = prListText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                    }
+                }
             }
-            DropdownMenu(
-                expanded = showShoeMenu,
-                onDismissRequest = { showShoeMenu = false },
+
+            OutlinedTextField(
+                value = uiState.draftTitle,
+                onValueChange = callbacks.onPostRunTitleChanged,
+                label = { Text("Run Title") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("post_run_title_input"),
+            )
+
+            Text(
+                text = "Run Type",
+                style = MaterialTheme.typography.labelLarge,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                DropdownMenuItem(
-                    text = { Text("No shoe") },
-                    onClick = {
-                        callbacks.onPostRunShoeSelected(null)
-                        showShoeMenu = false
-                    },
-                )
-                uiState.activeShoes.forEach { shoe ->
-                    DropdownMenuItem(
-                        text = { Text(shoe.name) },
-                        onClick = {
-                            callbacks.onPostRunShoeSelected(shoe.id)
-                            showShoeMenu = false
+                RunType.entries.forEach { type ->
+                    FilterChip(
+                        selected = uiState.draftRunType == type,
+                        onClick = { callbacks.onPostRunTypeSelected(type) },
+                        label = {
+                            Text(
+                                type.name.lowercase(Locale.ROOT).replaceFirstChar {
+                                    it.titlecase(Locale.ROOT)
+                                },
+                            )
                         },
+                        modifier = Modifier.testTag("post_run_type_${type.name}"),
                     )
                 }
             }
-        }
 
-        OutlinedTextField(
-            value = uiState.draftNotes,
-            onValueChange = callbacks.onPostRunNotesChanged,
-            label = { Text("Notes") },
-            minLines = 2,
-            maxLines = 4,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("post_run_notes_input"),
-        )
+            Box {
+                OutlinedButton(
+                    onClick = { showShoeMenu = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("post_run_shoe_selector"),
+                ) {
+                    Text("Shoe: $selectedShoeName")
+                }
+                DropdownMenu(
+                    expanded = showShoeMenu,
+                    onDismissRequest = { showShoeMenu = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("No shoe") },
+                        onClick = {
+                            callbacks.onPostRunShoeSelected(null)
+                            showShoeMenu = false
+                        },
+                    )
+                    uiState.activeShoes.forEach { shoe ->
+                        DropdownMenuItem(
+                            text = { Text(shoe.name) },
+                            onClick = {
+                                callbacks.onPostRunShoeSelected(shoe.id)
+                                showShoeMenu = false
+                            },
+                        )
+                    }
+                }
+            }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+            OutlinedTextField(
+                value = uiState.draftNotes,
+                onValueChange = callbacks.onPostRunNotesChanged,
+                label = { Text("Notes") },
+                minLines = 2,
+                maxLines = 4,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("post_run_notes_input"),
+            )
+
             OutlinedButton(
                 onClick = callbacks.onDiscardRun,
                 modifier = Modifier
-                    .weight(1f)
+                    .fillMaxWidth()
                     .height(52.dp)
                     .testTag("post_run_discard_btn"),
             ) {
                 Text("Discard")
-            }
-            Button(
-                onClick = callbacks.onSaveRun,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(52.dp)
-                    .testTag("post_run_save_btn"),
-            ) {
-                Text("Save Run")
             }
         }
     }

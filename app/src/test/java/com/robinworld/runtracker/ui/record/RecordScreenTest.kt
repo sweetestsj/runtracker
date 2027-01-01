@@ -292,6 +292,21 @@ class RecordScreenTest {
         }
 
         composeRule.onNodeWithTag("record_post_run_view").assertIsDisplayed()
+
+        // Save Run button must be immediately visible before any scroll and strictly above summary panel
+        composeRule.onNodeWithTag("post_run_save_btn").assertIsDisplayed()
+        val saveBtnBoundsBeforeScroll = composeRule.onNodeWithTag("post_run_save_btn").fetchSemanticsNode().boundsInRoot
+        val summaryBounds = composeRule.onNodeWithTag("post_run_summary_panel").fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Expected Save Run button strictly above summary panel " +
+                "(${saveBtnBoundsBeforeScroll.top}..${saveBtnBoundsBeforeScroll.bottom} < ${summaryBounds.top})",
+            saveBtnBoundsBeforeScroll.top < summaryBounds.top &&
+                saveBtnBoundsBeforeScroll.bottom < summaryBounds.top,
+        )
+
+        composeRule.onNodeWithTag("post_run_save_btn").performClick()
+        assertTrue(saved)
+
         composeRule.onNodeWithTag("post_run_new_prs_banner").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("post_run_title_input").performScrollTo().performTextReplacement("Speed Workout")
         assertEquals("Speed Workout", titleEdited)
@@ -299,10 +314,11 @@ class RecordScreenTest {
         composeRule.onNodeWithTag("post_run_type_TEMPO").performScrollTo().performClick()
         assertEquals(RunType.TEMPO, selectedType)
 
-        composeRule.onNodeWithTag("post_run_save_btn").performScrollTo().performClick()
-        assertTrue(saved)
+        composeRule.onNodeWithTag("post_run_discard_btn").performScrollTo().assertIsDisplayed()
+        val saveBtnBoundsAfterScroll = composeRule.onNodeWithTag("post_run_save_btn").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertEquals(saveBtnBoundsBeforeScroll.top, saveBtnBoundsAfterScroll.top, 0.5f)
 
-        composeRule.onNodeWithTag("post_run_discard_btn").performScrollTo().performClick()
+        composeRule.onNodeWithTag("post_run_discard_btn").performClick()
         assertTrue(discarded)
     }
 
@@ -376,11 +392,17 @@ class RecordScreenTest {
             }
         }
 
+        composeRule.onNodeWithTag("post_run_save_btn").assertIsDisplayed()
+        val saveBtnBounds = composeRule.onNodeWithTag("post_run_save_btn").fetchSemanticsNode().boundsInRoot
         val summaryTop = composeRule.onNodeWithTag("post_run_summary_panel").fetchSemanticsNode().positionInRoot.y
         val weatherTop = composeRule.onNodeWithTag("weather_wind_card").fetchSemanticsNode().positionInRoot.y
         val splitsTop = composeRule.onNodeWithTag("post_run_500m_splits_card").fetchSemanticsNode().positionInRoot.y
         val mapTop = composeRule.onNodeWithTag("route_map_canvas").fetchSemanticsNode().positionInRoot.y
 
+        assertTrue(
+            "Expected Save Run button strictly above summary panel (${saveBtnBounds.bottom} < $summaryTop)",
+            saveBtnBounds.bottom < summaryTop,
+        )
         assertTrue("Expected summary above weather ($summaryTop < $weatherTop)", summaryTop < weatherTop)
         assertTrue("Expected weather above 500m splits ($weatherTop < $splitsTop)", weatherTop < splitsTop)
         assertTrue("Expected 500m splits above route map ($splitsTop < $mapTop)", splitsTop < mapTop)
@@ -415,6 +437,12 @@ class RecordScreenTest {
         composeRule.onNodeWithTag("metric_info_dialog_RTSS").assertIsDisplayed()
         composeRule.onNodeWithTag("metric_info_dismiss_btn").performClick()
         composeRule.onNodeWithTag("metric_info_dialog_RTSS").assertDoesNotExist()
+
+        // Scroll all the way to Discard at the bottom and verify Save Run stays pinned at the top
+        composeRule.onNodeWithTag("post_run_discard_btn").performScrollTo().assertIsDisplayed()
+        val pinnedBounds = composeRule.onNodeWithTag("post_run_save_btn").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertEquals(saveBtnBounds.top, pinnedBounds.top, 0.5f)
+        assertEquals(saveBtnBounds.bottom, pinnedBounds.bottom, 0.5f)
     }
 
     @Test
