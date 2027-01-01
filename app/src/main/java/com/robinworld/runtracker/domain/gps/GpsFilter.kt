@@ -61,7 +61,7 @@ data class GpsFilterConfig(
         }
     val safeRollingPaceEmaAlpha: Double =
         if (rollingPaceEmaAlpha.isFinite() && rollingPaceEmaAlpha > 0.0) {
-            rollingPaceEmaAlpha.coerceAtMost(1.0)
+            rollingPaceEmaAlpha.coerceIn(0.01, 1.0)
         } else {
             0.30
         }
@@ -143,6 +143,7 @@ class GpsFilter(
             .filter {
                 GeoMath.isValidCoordinate(it.latitude, it.longitude) &&
                     it.timestampMs >= 0L &&
+                    it.movingTimeMs >= 0L &&
                     it.cumulativeDistanceMeters.isFinite() &&
                     it.cumulativeDistanceMeters >= 0.0
             }
@@ -176,13 +177,17 @@ class GpsFilter(
         if (breakSegment) {
             startNewSegment()
         } else {
-            for (pt in validPoints) {
-                if (pt.segmentIndex == currentSegmentIndex && pt.isMoving) {
-                    rollingMovingPoints.addLast(pt)
-                }
+            val segmentMovingPoints = validPoints.filter {
+                it.segmentIndex == currentSegmentIndex && it.isMoving
             }
-            trimRollingWindow()
-            smoothedRollingSpeedMps = computeWindowSpeedMps()
+            if (last.movingTimeMs == movingTimeMs && hasValidRollingMovingTimes(segmentMovingPoints)) {
+                segmentMovingPoints.forEach { rollingMovingPoints.addLast(it) }
+                trimRollingWindow()
+                smoothedRollingSpeedMps = computeWindowSpeedMps()
+            } else if (last.isMoving) {
+                // Anchor fresh from the final valid point aligned to the resumed movingTimeMs clock
+                rollingMovingPoints.addLast(last.copy(movingTimeMs = movingTimeMs))
+            }
         }
     }
 
@@ -340,10 +345,25 @@ class GpsFilter(
             trimRollingWindow()
             computeRollingPaceSecPerKm()
         } else {
+            smoothedRollingSpeedMps = null
             null
         }
 
         return GpsFilterResult.Accepted(draftPoint.copy(rollingPaceSecPerKm = rollingPace))
+    }
+
+    private fun hasValidRollingMovingTimes(points: List<FilteredTrackPoint>): Boolean {
+        for (i in 1 until points.size) {
+            val prev = points[i - 1]
+            val curr = points[i]
+            if (curr.movingTimeMs < prev.movingTimeMs) return false
+            if (curr.cumulativeDistanceMeters > prev.cumulativeDistanceMeters &&
+                curr.movingTimeMs <= prev.movingTimeMs
+            ) {
+                return false
+            }
+        }
+        return true
     }
 
     private fun trimRollingWindow() {
@@ -387,7 +407,10 @@ class GpsFilter(
     }
 
     private fun computeRollingPaceSecPerKm(): Double? {
-        val windowSpeedMps = computeWindowSpeedMps() ?: return null
+        val windowSpeedMps = computeWindowSpeedMps() ?: run {
+            smoothedRollingSpeedMps = null
+            return null
+        }
         val alpha = config.safeRollingPaceEmaAlpha
         val prev = smoothedRollingSpeedMps
         val smoothed = if (prev == null || !prev.isFinite() || prev <= MIN_ROLLING_SPEED_MPS) {
@@ -395,10 +418,18 @@ class GpsFilter(
         } else {
             alpha * windowSpeedMps + (1.0 - alpha) * prev
         }
-        if (!smoothed.isFinite() || smoothed <= MIN_ROLLING_SPEED_MPS) return null
+        if (!smoothed.isFinite() || smoothed <= MIN_ROLLING_SPEED_MPS) {
+            smoothedRollingSpeedMps = null
+            return null
+        }
         smoothedRollingSpeedMps = smoothed
         val paceSecPerKm = GeoMath.METERS_PER_KM / smoothed
-        return if (paceSecPerKm.isFinite() && paceSecPerKm > 0.0) paceSecPerKm else null
+        return if (paceSecPerKm.isFinite() && paceSecPerKm > 0.0) {
+            paceSecPerKm
+        } else {
+            smoothedRollingSpeedMps = null
+            null
+        }
     }
 
     companion object {

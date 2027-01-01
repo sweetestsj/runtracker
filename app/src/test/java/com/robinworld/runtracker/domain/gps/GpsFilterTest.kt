@@ -514,6 +514,9 @@ class GpsFilterTest {
         assertEquals(0.30, GpsFilterConfig(rollingPaceEmaAlpha = -0.0).safeRollingPaceEmaAlpha, 0.0)
         assertEquals(0.30, GpsFilterConfig(rollingPaceEmaAlpha = -0.5).safeRollingPaceEmaAlpha, 0.0)
         assertEquals(0.30, GpsFilterConfig(rollingPaceEmaAlpha = Double.POSITIVE_INFINITY).safeRollingPaceEmaAlpha, 0.0)
+        assertEquals(0.01, GpsFilterConfig(rollingPaceEmaAlpha = 1e-300).safeRollingPaceEmaAlpha, 0.0)
+        assertEquals(0.01, GpsFilterConfig(rollingPaceEmaAlpha = Double.MIN_VALUE).safeRollingPaceEmaAlpha, 0.0)
+        assertEquals(0.01, GpsFilterConfig(rollingPaceEmaAlpha = 0.005).safeRollingPaceEmaAlpha, 0.0)
         assertEquals(1.0, GpsFilterConfig(rollingPaceEmaAlpha = 1.5).safeRollingPaceEmaAlpha, 0.0)
         assertEquals(
             40_000L,
@@ -535,5 +538,193 @@ class GpsFilterTest {
         }
         assertNotNull(nanLast)
         assertEquals(defaultLast!!, nanLast!!, 1e-9)
+    }
+
+    @Test
+    fun `GpsFilter clears zombie EMA when rolling pace drops to null with autoPauseEnabled false`() {
+        val metersPerDegLat = GeoMath.haversineDistanceMeters(0.0, 0.0, 1.0, 0.0)
+        for (alpha in listOf(0.30, 0.05)) {
+            val filter = GpsFilter(
+                GpsFilterConfig(
+                    autoPauseEnabled = false,
+                    rollingPaceEmaAlpha = alpha,
+                ),
+            )
+
+            // 25s at 4.0 m/s (100m, 250 s/km)
+            for (sec in 0..25) {
+                filter.process(
+                    RawGpsFix(
+                        timestampMs = sec * 1_000L,
+                        latitude = (sec * 4.0) / metersPerDegLat,
+                        longitude = 0.0,
+                        accuracyMeters = 4f,
+                        reportedSpeedMps = 4.0f,
+                    ),
+                )
+            }
+
+            // 35s stop (autoPauseEnabled = false -> movingTime advances, distance stays 100m)
+            var lastStopPace: Double? = Double.NaN
+            for (sec in 26..60) {
+                val res = filter.process(
+                    RawGpsFix(
+                        timestampMs = sec * 1_000L,
+                        latitude = 100.0 / metersPerDegLat,
+                        longitude = 0.0,
+                        accuracyMeters = 4f,
+                        reportedSpeedMps = 0.0f,
+                    ),
+                ) as GpsFilterResult.Accepted
+                lastStopPace = res.point.rollingPaceSecPerKm
+            }
+            assertNull("Expected null rolling pace after 35s stop (alpha=$alpha)", lastStopPace)
+
+            // Next +5m in 2s step at t=62s -> 30s window has ~5m / 30s = 0.1667 m/s (~6000 s/km)
+            val resumed = (
+                filter.process(
+                    RawGpsFix(
+                        timestampMs = 62_000L,
+                        latitude = 105.0 / metersPerDegLat,
+                        longitude = 0.0,
+                        accuracyMeters = 4f,
+                        reportedSpeedMps = 2.5f,
+                    ),
+                ) as GpsFilterResult.Accepted
+                ).point
+            assertNotNull("Expected fresh pace after resuming (alpha=$alpha)", resumed.rollingPaceSecPerKm)
+            assertEquals(
+                "Zombie EMA pulled resumed pace off fresh 30s window (alpha=$alpha)",
+                6_000.0,
+                resumed.rollingPaceSecPerKm!!,
+                50.0,
+            )
+        }
+    }
+
+    @Test
+    fun `GpsFilter restoreFromPoints breakSegment false guards flat non-monotonic and negative movingTimeMs`() {
+        val metersPerDegLat = GeoMath.haversineDistanceMeters(0.0, 0.0, 1.0, 0.0)
+
+        fun point(seq: Int, tsMs: Long, distMeters: Double, movingMs: Long): FilteredTrackPoint {
+            return FilteredTrackPoint(
+                sequenceIndex = seq,
+                segmentIndex = 0,
+                timestampMs = tsMs,
+                latitude = distMeters / metersPerDegLat,
+                longitude = 0.0,
+                altitudeMeters = null,
+                accuracyMeters = 4f,
+                speedMps = 2.0f,
+                cumulativeDistanceMeters = distMeters,
+                movingTimeMs = movingMs,
+                elapsedTimeMs = tsMs,
+                isMoving = true,
+                rollingPaceSecPerKm = null,
+            )
+        }
+
+        // Case 2A: flat movingTimeMs = 0L across advancing distances
+        val flatZero = GpsFilter()
+        flatZero.restoreFromPoints(
+            points = (0..25).map { point(it, it * 1_000L, it * 2.0, 0L) },
+            initialMovingTimeMs = 0L,
+            paused = false,
+            breakSegment = false,
+        )
+        val flatZeroNext1 = (
+            flatZero.process(RawGpsFix(27_000L, 54.0 / metersPerDegLat, 0.0, accuracyMeters = 4f, reportedSpeedMps = 2.0f))
+                as GpsFilterResult.Accepted
+            ).point
+        assertNull(flatZeroNext1.rollingPaceSecPerKm)
+        val flatZeroNext2 = (
+            flatZero.process(RawGpsFix(29_000L, 58.0 / metersPerDegLat, 0.0, accuracyMeters = 4f, reportedSpeedMps = 2.0f))
+                as GpsFilterResult.Accepted
+            ).point
+        assertEquals(500.0, flatZeroNext2.rollingPaceSecPerKm!!, 2.0)
+
+        // Case 2B: equal non-zero movingTimeMs = 5_000L across advancing distances
+        val flatNonZero = GpsFilter()
+        flatNonZero.restoreFromPoints(
+            points = (0..25).map { point(it, it * 1_000L, it * 2.0, 5_000L) },
+            initialMovingTimeMs = 5_000L,
+            paused = false,
+            breakSegment = false,
+        )
+        val flatNonZeroNext1 = (
+            flatNonZero.process(RawGpsFix(27_000L, 54.0 / metersPerDegLat, 0.0, accuracyMeters = 4f, reportedSpeedMps = 2.0f))
+                as GpsFilterResult.Accepted
+            ).point
+        assertNull(flatNonZeroNext1.rollingPaceSecPerKm)
+        val flatNonZeroNext2 = (
+            flatNonZero.process(RawGpsFix(29_000L, 58.0 / metersPerDegLat, 0.0, accuracyMeters = 4f, reportedSpeedMps = 2.0f))
+                as GpsFilterResult.Accepted
+            ).point
+        assertEquals(500.0, flatNonZeroNext2.rollingPaceSecPerKm!!, 2.0)
+
+        // Case 2C: initialMovingTimeMs = 100_000L with flat/mismatched restored movingTimeMs = 0L
+        val mismatchedClock = GpsFilter()
+        mismatchedClock.restoreFromPoints(
+            points = (0..100).map { point(it, it * 1_000L, it * 2.0, 0L) },
+            initialMovingTimeMs = 100_000L,
+            paused = false,
+            breakSegment = false,
+        )
+        val mismatchedNext1 = (
+            mismatchedClock.process(RawGpsFix(102_000L, 204.0 / metersPerDegLat, 0.0, accuracyMeters = 4f, reportedSpeedMps = 2.0f))
+                as GpsFilterResult.Accepted
+            ).point
+        assertNull(mismatchedNext1.rollingPaceSecPerKm)
+        val mismatchedNext2 = (
+            mismatchedClock.process(RawGpsFix(104_000L, 208.0 / metersPerDegLat, 0.0, accuracyMeters = 4f, reportedSpeedMps = 2.0f))
+                as GpsFilterResult.Accepted
+            ).point
+        assertEquals(500.0, mismatchedNext2.rollingPaceSecPerKm!!, 2.0)
+
+        // Case 2D: non-monotonic movingTimeMs [10_000, 5_000, 8_000]
+        val nonMonotonic = GpsFilter()
+        nonMonotonic.restoreFromPoints(
+            points = listOf(
+                point(0, 0L, 0.0, 10_000L),
+                point(1, 1_000L, 3.0, 5_000L),
+                point(2, 2_000L, 6.0, 8_000L),
+            ),
+            initialMovingTimeMs = 8_000L,
+            paused = false,
+            breakSegment = false,
+        )
+        val nonMonoNext1 = (
+            nonMonotonic.process(RawGpsFix(5_000L, 15.0 / metersPerDegLat, 0.0, accuracyMeters = 4f, reportedSpeedMps = 3.0f))
+                as GpsFilterResult.Accepted
+            ).point
+        val nonMonoNext2 = (
+            nonMonotonic.process(RawGpsFix(6_000L, 18.0 / metersPerDegLat, 0.0, accuracyMeters = 4f, reportedSpeedMps = 3.0f))
+                as GpsFilterResult.Accepted
+            ).point
+        assertEquals(333.33, nonMonoNext1.rollingPaceSecPerKm!!, 2.0)
+        assertEquals(333.33, nonMonoNext2.rollingPaceSecPerKm!!, 2.0)
+
+        // Case 2E: negative movingTimeMs [-10_000, -5_000, 0]
+        val negative = GpsFilter()
+        negative.restoreFromPoints(
+            points = listOf(
+                point(0, 0L, 0.0, -10_000L),
+                point(1, 1_000L, 3.0, -5_000L),
+                point(2, 2_000L, 6.0, 0L),
+            ),
+            initialMovingTimeMs = 0L,
+            paused = false,
+            breakSegment = false,
+        )
+        val negNext1 = (
+            negative.process(RawGpsFix(3_000L, 9.0 / metersPerDegLat, 0.0, accuracyMeters = 4f, reportedSpeedMps = 3.0f))
+                as GpsFilterResult.Accepted
+            ).point
+        assertNull(negNext1.rollingPaceSecPerKm)
+        val negNext2 = (
+            negative.process(RawGpsFix(4_000L, 12.0 / metersPerDegLat, 0.0, accuracyMeters = 4f, reportedSpeedMps = 3.0f))
+                as GpsFilterResult.Accepted
+            ).point
+        assertEquals(333.33, negNext2.rollingPaceSecPerKm!!, 2.0)
     }
 }
